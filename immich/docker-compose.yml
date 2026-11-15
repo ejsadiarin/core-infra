@@ -38,6 +38,13 @@ services:
       - "traefik.http.routers.immich.entrypoints=https"
       - "traefik.http.routers.immich.tls=true"
       - "traefik.http.services.immich.loadbalancer.server.port=2283"
+      - "traefik.http.middlewares.immich-headers.headers.forceSTSHeader=true"
+      - "traefik.http.middlewares.immich-headers.headers.stsSeconds=31536000"
+      - "traefik.http.middlewares.immich-headers.headers.stsIncludeSubdomains=true"
+      - "traefik.http.middlewares.immich-headers.headers.customFrameOptionsValue=SAMEORIGIN"
+      - "traefik.http.middlewares.immich-headers.headers.customResponseHeaders.X-Content-Type-Options=nosniff"
+      - "traefik.http.middlewares.immich-headers.headers.customResponseHeaders.X-XSS-Protection=1; mode=block"
+      - "traefik.http.routers.immich.middlewares=immich-headers@docker"
 
   immich-machine-learning:
     container_name: immich_machine_learning

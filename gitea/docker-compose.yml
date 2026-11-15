@@ -16,8 +16,9 @@ services:
       # <--
       # <--
       # -- (Optional) Change your server settings here...
-      - GITEA__server__SSH_PORT=2221  # <-- (Optional) Replace with your desired SSH port
-      - GITEA__server__ROOT_URL=https://gitea.local.ejsadiarin.com  # <-- Replace with your FQDN
+      - GITEA__server__SSH_PORT=2221 # <-- (Optional) Replace with your desired SSH port
+      - GITEA__server__ROOT_URL=https://gitea.local.ejsadiarin.com # <-- Replace with your FQDN
+      - GITEA__actions__ENABLED=true # <-- Enable Gitea Actions
     # --> (Optional) When using traefik...
     networks:
       - proxy
@@ -27,7 +28,7 @@ services:
       - /etc/timezone:/etc/timezone:ro
       - /etc/localtime:/etc/localtime:ro
     ports:
-      - "2221:22"  # <-- (Optional) Replace with your desired SSH port
+      - "2221:22" # <-- (Optional) Replace with your desired SSH port
       # --> (Optional) When using internal database...
     depends_on:
       - db
@@ -36,9 +37,9 @@ services:
       - traefik.http.services.gitea.loadbalancer.server.port=3000
       - traefik.http.services.gitea.loadbalancer.server.scheme=http
       - traefik.http.routers.gitea-https.entrypoints=https
-      - traefik.http.routers.gitea-https.rule=Host(`gitea.local.ejsadiarin.com`)  # <-- Replace with your FQDN
+      - traefik.http.routers.gitea-https.rule=Host(`gitea.local.ejsadiarin.com`) # <-- Replace with your FQDN
       - traefik.http.routers.gitea-https.tls=true
-      - traefik.http.routers.gitea-https.tls.certresolver=cloudflare  # <-- Replace with your certresolver
+      - traefik.http.routers.gitea-https.tls.certresolver=cloudflare # <-- Replace with your certresolver
     # <--
     restart: unless-stopped
 
