@@ -6,7 +6,8 @@ same data, then moves the `*.local.ejsadiarin.com` names over to it.
 
 It is written for a person or an agent to follow top to bottom. Every block
 that can destroy data starts with a hostname guard. Run `hostname` whenever
-you're unsure which machine you're on.
+you're unsure which machine you're on. **Agents: read [For agents](#for-agents-running-this-procedure)
+before running anything.**
 
 Related runbooks (in `~/personal/coregateway/docs/deploy/`). This document
 uses their commands and links to them for the details:
@@ -19,6 +20,7 @@ uses their commands and links to them for the details:
 | `gateway-signing-key.md` | Permissions on the JWT key under Compose |
 | `coreban-vault.md` | The vault worker. **Its rule for agents applies here too:** never read or list files under `~/vault` beyond `~/vault/core` |
 
+- [For agents running this procedure](#for-agents-running-this-procedure)
 - [The pass bar: what must come back](#the-pass-bar-what-must-come-back)
 - [0. What runs today](#0-what-runs-today)
 - [1. Rules](#1-rules)
@@ -34,6 +36,181 @@ uses their commands and links to them for the details:
 - [11. After the move](#11-after-the-move)
 - [12. Troubleshooting](#12-troubleshooting)
 - [Run log](#run-log)
+
+---
+
+## For agents running this procedure
+
+You are moving a person's live services and irreplaceable data (their photo
+library, their app's database, their notes) to another machine. A
+half-finished or improvised restore is worse than none: the old machine
+stays the source of truth until §11. **When in doubt, stop and ask.**
+Stopping is always safe before §8; guessing is not.
+
+### A. Hard rules
+
+1. **Follow this document; don't improvise on data.** Run only the commands
+   written here. If a step fails, or reality differs from what the doc says
+   (a path, a container name, a count, a file format, a version), **stop**,
+   report what you expected and what you found, and wait. That is doc drift.
+   Fixing it is the human's decision, and afterwards the doc gets updated.
+   Never work around it with `rm`, `chown -R`, `--force`, editing compose
+   files, or skipping a check.
+2. **Check the machine before every block.** Run `hostname` and compare it
+   with the Machine column in the [step map](#c-step-map). The source is
+   `homelab`. Ask the human for the target's hostname at the start and write
+   it in the state file (E).
+3. **Never read or print secrets.** Don't `cat`, `less`, `head`, `grep` (for
+   values), `docker inspect` (env) or `docker compose config` (it expands
+   `.env`) on:
+   - any `.env` file;
+   - `restic/restic-env`, `restic/restic-password`, `/etc/restic/*`;
+   - `jwt_ed25519.pem`, `traefik/data/acme.json`, `ntfy/etc/user.db`;
+   - `gitea/data/ssh/*`, `.password-store/*`, `coregateway/neon-final/*`.
+
+   To check that a variable exists, use `grep -o '^[A-Z_]*=' <file>`. The
+   doc's commands that use a secret pass it straight into a process
+   (`$(pw …)`, `set -a; . ./.env`) without printing it. Keep it that way. If
+   a command's output ever shows a secret, stop and tell the human.
+4. **Respect the vault rule.** Under `~/vault`, list or read nothing except
+   `~/vault/core`. Restoring and verifying it with restic is fine, because
+   restic doesn't show file contents.
+5. **Never ask for a password in chat, and never type one.** For `sudo`, see B.
+6. **One machine writes at a time (§1).** Never start a container on the
+   target before the human has confirmed that Phase 3 (the freeze) is
+   finished.
+7. **No `--delete` after Phase 4.** Never run a restore with `--delete`
+   after any container has started on the target. It would delete the rebuilt
+   databases (§6).
+8. **Never run `docker compose pull`, `down -v`, `docker volume rm`, or
+   `docker system prune`** unless a step here says so.
+
+### B. sudo and approvals
+
+Many steps need root. Before the first one on each machine:
+
+```sh
+sudo -n true 2>/dev/null && echo "sudo: ready" || echo "sudo: needs the human"
+```
+
+- **`ready`:** you may run the `sudo` commands this document gives, within
+  the approval gates below.
+- **`needs the human`:** stop and ask them to do one of these:
+  1. Refresh sudo in your shell. In Claude Code they type `! sudo -v`; the
+     `!` runs it in this session, so the cached credentials apply to your
+     next commands for about 15 minutes. Then run `sudo -n true` again.
+     Debian caches sudo per terminal by default, so this may not reach your
+     shell. If `sudo -n true` still fails, use option 2 for every root step.
+  2. Or run the exact command themselves: give it to them in a code block,
+     ready to paste, and wait for its output.
+
+**Approval gates.** Even with working sudo, ask for an explicit "yes" before
+every step marked **APPROVE** in the step map. Say in one sentence what
+happens and what it touches, for example: "This stops Immich and Core on
+homelab, and downtime starts. Proceed?" One "yes" covers one gate, not the
+next one.
+
+Steps marked **HUMAN** can only be done by the person: logins, typing
+secrets, web UIs, DNS, other devices. Give them the exact clicks or commands
+from this doc, and wait for them to say it's done. Then run the step's
+check yourself.
+
+### C. Step map
+
+| Step | Machine | Who | Done when |
+|---|---|---|---|
+| Preflight (D) | homelab | Agent | Inventory matches §0, or the human has approved the differences |
+| 2.4 Credentials available off-homelab | — | **HUMAN** | Human confirms |
+| 2.5 Backup + snapshot check | homelab | Agent (`,backup-homelab` needs sudo) | All `ok`, all counts ≥ 1 |
+| 3.1 Requirements | target | Agent, **HUMAN** for installs that need decisions (Docker, Tailscale login, creating the user) | Every row's check passes |
+| 3.2 restic credentials | target | **HUMAN** types the secrets (`sudoedit`); Agent runs the check | `restic snapshots` lists the 2.5 snapshot |
+| 3.3 Clone `~/services` | target | Agent | `git log -1` matches homelab |
+| 4 First restore pass | target | Agent (root, long: run in the background) | Its checks pass |
+| 5 Freeze homelab | homelab | **APPROVE** (downtime starts) | — |
+| 5.1 Immich dump | homelab | **HUMAN** clicks "Create Database Dump"; Agent checks the file and records the baseline | New dump minutes old, baseline in the state file |
+| 5.2 Core backup | homelab | Agent stops the writers, **HUMAN** clicks "Back up now", Agent checks and records the baseline | New `coredb-manual-*` file, baseline saved |
+| 5.3 Final backup, stop the rest | homelab | Agent (sudo); **APPROVE** before stopping Syncthing | Final snapshot ID in the state file |
+| 6 Final pass with `--delete` | target | **APPROVE** after showing the dry-run summary | Identity check prints `0` |
+| 7.1–7.3 | target | Agent | Checks pass |
+| 7.4 Gitea DB load | target | **APPROVE** | `psql exit=0`, `doctor check` clean |
+| 7.5 Immich DB load | target | **APPROVE** | `psql exit=0`, server listening |
+| 7.6 Core DB rebuild | target | **APPROVE** (step 3 uses `--replace`) | "restored and verified" |
+| 7.7 Syncthing | target | **HUMAN** (pairing devices) | Human confirms |
+| 8.1 Pre-cutover curl | laptop or target | Agent | Every name answers |
+| 8.2 DNS change | Cloudflare | **HUMAN** | `dig` shows the new IP (8.3) |
+| 8.4 Stop old Traefik | homelab | **APPROVE** | — |
+| 9 Verify | target | Agent for command checks; **HUMAN** for browser and phone checks (4, 8, 10, 11, 15, 16) | Every row passes, or the human accepts a failure |
+| 10 Rollback | both | **APPROVE**, only if the human decides | — |
+| 11 Retire homelab | homelab | **HUMAN** decides, a week later at the earliest | — |
+
+### D. Preflight: detect doc drift before touching anything
+
+On `homelab`, compare reality with §0. Report any difference and wait for
+the human before continuing:
+
+```sh
+docker compose ls --format json | python3 -c 'import json,sys;[print(p["Name"],p["Status"]) for p in json.load(sys.stdin)]'
+#   expect: bentopdf, coregateway (8), gitea (2), glance, immich (4), ntfy, traefik
+grep -A20 '^TARGETS=(' ~/vault/wizardry/scripts-magic-spells/,backup-homelab | grep -v '^ *#' | sed '/^)/q'
+#   expect the paths in §3.4's include list
+restic version                    # ≥ 0.17
+df -h /home | tail -1
+```
+
+A running stack that isn't in §0 means this doc doesn't know how to restore
+it. Stop.
+
+### E. Keep a state file
+
+On the target, outside every restored path:
+
+```sh
+mkdir -p ~/restore-run && touch ~/restore-run/state.md
+```
+
+After each step, append: the step number, the time, the result, and any IDs
+or numbers it produced. That includes the snapshot IDs, the Immich and
+coredb baselines (counts only, never secrets) and the target's hostname and
+tailnet IP. If the session ends, the next agent reads this file and
+continues from the last finished step. Never redo a step marked done without
+asking.
+
+### F. Running commands without a terminal
+
+The doc is written for a person at a terminal. For an agent:
+
+- **Root blocks** (`sudo -i` … `exit`): run each as one non-interactive
+  heredoc, and define `INC` inside it:
+
+  ```sh
+  sudo bash -euo pipefail <<'EOF'
+  source /etc/restic/restic-env
+  INC=(); for d in traefik ntfy glance bentopdf gitea immich restic coregateway; do INC+=(--include "/home/ejs/services/$d"); done
+  INC+=(--include /home/ejs/personal/coregateway --include /home/ejs/vault --include /home/ejs/.password-store --include /home/ejs/dlsu)
+  [ "$(hostname)" != homelab ]
+  restic snapshots --latest 3
+  EOF
+  ```
+
+- **Long runs** (the Phase 2 restore takes hours, Phase 4 and the checks in
+  §9 take minutes): start them in the background with output going to a log
+  in `~/restore-run/`. Check the log every few minutes, not every few
+  seconds. A restore that's still running is not a failure.
+- **No `-f` and no Ctrl-C.** Where the doc waits for a log line, use the
+  `timeout … until …` form it gives.
+- **`sudoedit` is always HUMAN** (3.2): it's how secrets get typed.
+
+### G. When you finish or stop
+
+Tell the human in plain words:
+- which step you reached;
+- what passed and what failed, with the command output for any failure;
+- what is still running (and where its log is);
+- what the next step is, and who does it.
+
+After a full run, fill in the [run log](#run-log) and list every place where
+the doc didn't match reality, so the human can fix the doc before the next
+run.
 
 ---
 
@@ -621,7 +798,8 @@ sudo gunzip --stdout "$DUMP" \
 echo "psql exit=$?"                                          # 0
 
 docker compose up -d
-docker compose logs -f immich-server     # wait for "Immich Server is listening", then Ctrl-C
+timeout 600 sh -c 'until docker compose logs --tail 200 immich-server 2>&1 | grep -q "Immich Server is listening"; do sleep 5; done' \
+  && echo "immich up" || docker compose logs --tail 50 immich-server
 ```
 
 If `.env` has values other than `postgres` / `immich` for `DB_USERNAME` /
@@ -657,7 +835,8 @@ docker run -d --name coredb-init -e POSTGRES_USER=neondb_owner -e POSTGRES_DB=co
   -e POSTGRES_PASSWORD="$OWNER_PW" \
   -v ~/services/coregateway/pgdata:/var/lib/postgresql postgres:18
 unset OWNER_PW
-docker logs -f coredb-init      # wait for "PostgreSQL init process complete", then Ctrl-C
+timeout 300 sh -c 'until docker logs coredb-init 2>&1 | grep -q "PostgreSQL init process complete"; do sleep 2; done' \
+  && echo "init done" || docker logs --tail 30 coredb-init
 docker rm -f coredb-init
 export TAILSCALE_IP=$(tailscale ip -4 | head -1)
 docker compose up -d postgres
