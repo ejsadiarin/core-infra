@@ -1,9 +1,8 @@
 # Homelab restore: move every running service to another machine (Compose)
 
 Rebuilds the homelab's running Docker Compose services on a second machine
-from the restic repository in Backblaze B2, with the same configs, the same
-image versions and the same data, then moves the `*.local.ejsadiarin.com`
-names over to it.
+from the restic repository in Backblaze B2, with the same configs and the
+same data, then moves the `*.local.ejsadiarin.com` names over to it.
 
 It is written for a person or an agent to follow top to bottom. Every block
 that can destroy data starts with a hostname guard. Run `hostname` whenever
@@ -20,6 +19,7 @@ uses their commands and links to them for the details:
 | `gateway-signing-key.md` | Permissions on the JWT key under Compose |
 | `coreban-vault.md` | The vault worker. **Its rule for agents applies here too:** never read or list files under `~/vault` beyond `~/vault/core` |
 
+- [The pass bar: what must come back](#the-pass-bar-what-must-come-back)
 - [0. What runs today](#0-what-runs-today)
 - [1. Rules](#1-rules)
 - [2. Phase 0: close the gaps in the backup (on `homelab`, once)](#2-phase-0-close-the-gaps-in-the-backup-on-homelab-once)
@@ -37,6 +37,38 @@ uses their commands and links to them for the details:
 
 ---
 
+## The pass bar: what must come back
+
+The goal is **identical data, not identical disks**. A Postgres data folder
+can't be copied byte for byte from a running server (a dump is the correct
+backup), and nobody needs the old machine's caches, logs or build output.
+What matters is that every photo, database row and vault file comes back
+exactly, and that the restore proves it.
+
+| Priority | What | Comes back as | Proof (pass/fail) |
+|---|---|---|---|
+| **1** | Immich photos and videos (`~/services/immich/library`) | Restored file for file | `--verify` on the restore, then the SHA-1 of every original against the checksum Immich recorded at upload (§9 check 6) |
+| **1** | Immich database | Immich's own dump, loaded into a fresh Postgres | Asset, album, face and user counts equal the freeze baseline (§9 check 5) |
+| **1** | Core database (`coredb`) | The gateway's `pg_dump`, loaded into a fresh Postgres | `coredb-restore.sh` matches every table's row count and every role's grants (§7.6 step 3), and the counts equal the freeze baseline (§9 check 9) |
+| **1** | Vault (`~/vault`, including `core`, `Personal/Journal`, `assets`) | Restored file for file | `--verify` on the restore. Syncthing on your other devices is a second copy |
+| 2 | ntfy users, permissions and tokens (`ntfy/etc/user.db`) | Restored file | Your phone still receives a message (§9 check 15). Not stateless: if this is lost, you recreate the users and tokens by hand |
+| 2 | Secrets and configs (`.env` files, Core's JWT key, Traefik's `acme.json`, glance config) | Restored files | The services start and the certificate is trusted. The certificate is the least critical piece: Traefik gets a new one over DNS-01 within minutes |
+| 3 | Gitea repos and settings | The Gitea dump, loaded into a fresh Postgres | Clone and push work (§9 check 13). Lower priority: the repos also live on GitHub |
+| — | bentopdf | Compose file only | Page loads. Stateless |
+
+Core's attachments are not on this machine at all. They live in Cloudflare
+R2, so they survive whatever happens to the homelab. That's also why only one
+copy of Core may ever run (§1).
+
+**Not restored, on purpose:** Postgres data folders (rebuilt from dumps),
+the Immich model cache (downloads again), Docker images (pulled or built
+again), `node_modules`/`dist`/build output (rebuilt), everything in your home
+folder that isn't in §0, and system settings (§3 sets up the few that
+matter). `~/services` itself comes back from git (§3.3), and restic adds the
+secrets and data that git doesn't hold.
+
+---
+
 ## 0. What runs today
 
 Taken from `docker ps` on `homelab` on 2026-12-12. **Only these stacks are
@@ -45,8 +77,8 @@ adguardhome, keeper, …) are not running and are not restored here.
 
 | Stack | Compose project dir | Containers | State on disk | How the backup holds it | Restored by |
 |---|---|---|---|---|---|
-| traefik | `~/services/traefik` | `traefik` | `data/acme.json` (wildcard cert), `traefik.yml`, `config.yml`, `.env` (Cloudflare token, dashboard auth) | Files | Files only |
-| ntfy | `~/services/ntfy` | `ntfy` | `etc/server.yml`, `etc/user.db` (users, ACLs, tokens; SQLite) | Files | Files only |
+| traefik | `~/services/traefik` | `traefik` | `data/acme.json` (wildcard cert; can be issued again), `traefik.yml`, `config.yml`, `.env` (Cloudflare token, dashboard auth) | Files | Files only |
+| ntfy | `~/services/ntfy` | `ntfy` | `etc/server.yml`, `etc/user.db` (users, ACLs, tokens; SQLite). **Has state**: the phone app and the backup script's notifications depend on `user.db` | Files | Files only |
 | glance | `~/services/glance` | `glance` | `config/glance.yml` | Files | Files only |
 | bentopdf | `~/services/bentopdf` | `bentopdf` | None (stateless) | Compose file (recreated 2026-12-12, §2.2) | Files only |
 | gitea | `~/services/gitea` | `gitea-server`, `gitea-db` (postgres:14) | `data/git`, `data/gitea` and `gitea-db/` are **excluded**; `data/ssh` (the server's SSH host keys) is kept. `backups/gitea-dump-*.zip` (last 3, made by `,backup-homelab`) is the backup | Gitea dump zip + `data/ssh` + `.env` + compose file | Unzip the dump, import its SQL (§7.4) |
@@ -128,10 +160,14 @@ targets:
 
 New excludes: `~/services/coregateway/pgdata` (the live cluster: copying its
 files while it runs doesn't give a consistent backup, see
-`coredb-local-postgres.md` §1), plus `node_modules`, `web/node_modules`,
-`web/test-results` and `web/playwright-report` in the source tree.
+`coredb-local-postgres.md` §1), and anywhere in the coregateway source tree
+(`~/personal/coregateway/**/<name>`): `node_modules`, `dist`, `build`,
+`coverage`, `test-results`, `playwright-report`, `.playwright-mcp`. All of
+those are rebuilt by `make stack-up` or the test runs. The patterns apply to
+the source tree only: a global `dist` or `build` pattern could skip an Immich
+album folder with that name.
 
-The source tree is about 300 MB without `node_modules`. That includes `.git`
+The source tree is about 300 MB without them. That includes `.git`
 and the three submodules' histories under `.git/modules`. Backing up the
 whole tree, not only the secrets, gives the target the exact working tree
 the running images were built from, uncommitted changes included.
@@ -216,7 +252,7 @@ Below, `<target>` is the new machine.
 | Linux x86_64. Debian 12 or newer recommended | `uname -m; . /etc/os-release; echo $PRETTY_NAME` |
 | User `ejs` with UID/GID 1000 | `id ejs` → `uid=1000(ejs) gid=1000(ejs)` |
 | **About 260 GB free** under `/home` (immich 209 G, vault 6.4 G, gitea dumps up to 11 G plus 4 G unzipped, coregateway 1 G with `node_modules` rebuilt, image layers ~15 G) | `df -h /home` |
-| `/home/ejs/services` and `/home/ejs/personal/coregateway` don't exist yet | `ls` fails on both |
+| `/home/ejs/services` and `/home/ejs/personal/coregateway` don't exist yet. §3.3 creates `~/services` with `git clone` | `ls` fails on both |
 | Ports free: 80, 443, 222, 2221 and loopback 3000, 5433, 6969, 6971, 6972, 8080 | `sudo ss -ltnp \| grep -E ':(80\|443\|222\|2221\|3000\|5433\|6969\|6971\|6972\|8080)\b'` prints nothing |
 | Time zone `Asia/Manila`, and `/etc/timezone` exists | `sudo timedatectl set-timezone Asia/Manila; cat /etc/timezone` |
 | Docker ≥ 29 with the Compose plugin ≥ 2.40 | `docker version -f '{{.Server.Version}}'; docker compose version` |
@@ -254,6 +290,53 @@ restic snapshots --latest 3     # the Phase 0 snapshot is listed
 restic check                    # "no errors were found"
 ```
 
+### 3.3 `~/services` from git
+
+The backup holds only the service folders the script lists (§2.1), not
+`~/services` as a whole. The rest of it (`.git`, `README.md`, `RESTORE.md`,
+`scripts/`, `master_env.md.gpg`, the stacks that aren't running) lives in
+git. Clone it first, then let restic add the secrets and data on top. The
+repo's `.gitignore` already covers `.env`, `acme.json`, the Immich library,
+the Gitea data and `restic/`.
+
+```sh
+[ "$(hostname)" != homelab ] || { echo "STOP: this is homelab"; exit 1; }
+git clone https://github.com/ejsadiarin/core-infra.git /home/ejs/services   # public; renamed from core-k8s-homelab
+cd /home/ejs/services
+git remote set-url origin git@github.com:ejsadiarin/core-infra.git       # SSH for pushing later
+git log --oneline -1                                                       # same commit as homelab's last push
+```
+
+`homelab` also pushes `~/services` to its own Gitea as a second push URL.
+Add that again once Gitea runs on the target (§7.4), if you still want it:
+`git remote set-url --add --push origin ssh://git@gitea.local.ejsadiarin.com:2221/ejs/homelab.git`
+and `git remote set-url --add --push origin git@github.com:ejsadiarin/core-infra.git`.
+
+After the restore, `git status` in `~/services` shows only what `homelab` had
+uncommitted at the snapshot, such as local edits to a tracked config. That is
+the old machine's real state, not damage.
+
+### 3.4 What gets restored: the include list
+
+Phases 2 and 4 restore exactly the paths the backup holds, **one folder per
+service**, never `/home/ejs/services` as a whole. That matters in Phase 4:
+`--delete` removes every file under an included path that the snapshot
+doesn't have, so including all of `~/services` would delete the clone's
+`.git` and the other tracked files.
+
+Define this in the root shell before Phases 2 and 4:
+
+```sh
+INC=()
+for d in traefik ntfy glance bentopdf gitea immich restic coregateway; do
+  INC+=(--include "/home/ejs/services/$d")
+done
+INC+=(--include /home/ejs/personal/coregateway --include /home/ejs/vault \
+      --include /home/ejs/.password-store --include /home/ejs/dlsu)
+```
+
+If `,backup-homelab` gains a target later, add it here too.
+
 ---
 
 ## 4. Phase 2: first restore pass (`homelab` still live)
@@ -265,13 +348,9 @@ broadband speeds.
 ```sh
 sudo -i
 source /etc/restic/restic-env
+# INC from §3.4
 [ "$(hostname)" != homelab ] && \
-restic restore latest --target / \
-  --include /home/ejs/services \
-  --include /home/ejs/personal/coregateway \
-  --include /home/ejs/vault \
-  --include /home/ejs/.password-store \
-  --include /home/ejs/dlsu
+restic restore latest --target / "${INC[@]}"
 ```
 
 Write down the snapshot ID it restored (`restic snapshots --latest 1`).
@@ -377,8 +456,7 @@ that the script rotated out). Preview first:
 sudo -i
 source /etc/restic/restic-env
 SNAP=<final snapshot ID from 5.3>
-INC=(--include /home/ejs/services --include /home/ejs/personal/coregateway \
-     --include /home/ejs/vault --include /home/ejs/.password-store --include /home/ejs/dlsu)
+# INC from §3.4 (per-service folders, never all of /home/ejs/services)
 
 [ "$(hostname)" != homelab ] && \
 restic restore "$SNAP" --target / "${INC[@]}" --overwrite if-changed --delete --dry-run -vv \
@@ -391,10 +469,34 @@ photos), run it for real and verify it:
 ```sh
 [ "$(hostname)" != homelab ] && \
 restic restore "$SNAP" --target / "${INC[@]}" --overwrite if-changed --delete --verify
-exit
 ```
 
 `--verify` re-reads every restored file and compares it with the repository.
+
+**Check: the restored paths are identical to the snapshot.** Run the same
+restore once more as a preview. Every file must come back `unchanged`.
+restic always lists directories as `restored`, so leave those out:
+
+```sh
+[ "$(hostname)" != homelab ] && \
+restic restore "$SNAP" --target / "${INC[@]}" --dry-run -vv \
+  | grep -cE '^(updated|restored) .* with size '
+#   0  → every file under the included paths matches the snapshot
+```
+
+Files print as `unchanged|updated|restored <path> with size <n>`;
+directories print with no size, as `restored <path>`. Leaving the default
+`--overwrite always` makes restic re-read every local file to compare its
+contents, so this takes a while on the 209 GB library.
+
+If the number isn't 0, drop the `-c` to see which files differ, and re-run
+the real restore above. Then `exit` the root shell.
+
+> **Run `--delete` only in this phase, before §7.** After §7 the included
+> folders hold things the snapshot doesn't: `immich/postgres`,
+> `gitea/gitea-db`, `gitea/data/git`, `coregateway/pgdata`. A restore with
+> `--delete` would remove them. To fetch a file again later, restore it
+> without `--delete`, with an `--include` for just that path.
 
 ---
 
@@ -774,7 +876,18 @@ reverse.
    `restic check --read-data-subset=5%` passes. Then
    `sudo systemctl disable syncthing@ejs` there and remove the machine from
    the tailnet.
-3. **Feed the k3s docs.** Copy what this run found (timings, failed checks,
+3. **Compare the first new snapshot with the last old one.** Once the target
+   has taken its first backup:
+
+   ```sh
+   restic diff <final homelab snapshot from 5.3> <first target snapshot> | tail -30
+   ```
+
+   Expect only the rebuilt and new things: a new Gitea zip, new Immich and
+   coredb dumps, `gitea/data/ssh` untouched, plus whatever you changed since.
+   A removed photo under `immich/library/library` or `upload`, or a removed
+   vault file, is a failure: investigate before retiring `homelab`.
+4. **Feed the k3s docs.** Copy what this run found (timings, failed checks,
    surprises) into `immich-k3s-backup-restore.md` and `homelab-k3s.md`. In
    particular: the gitea and coregateway restores are new; the k3s docs only
    cover Immich and coredb.
@@ -791,10 +904,10 @@ reverse.
 | Gitea `psql` import: `relation ... already exists` | `gitea-server` ran before the import | `docker compose down`, `sudo rm -rf gitea-db data/gitea data/git`, redo §7.4 |
 | Gitea: push fails with a hook error | Hooks not regenerated | `docker exec -u git gitea-server gitea -c /data/gitea/conf/app.ini admin regenerate hooks` |
 | Gitea: no repos listed, but users exist | `repos/` copied to the wrong place | They belong in `data/git/repositories/<owner>/<repo>.git` |
-| Immich won't start: `.immich` read failure | Part of the library is missing | Re-run §6 for `/home/ejs/services/immich` |
+| Immich won't start: `.immich` read failure | Part of the library is missing | `restic restore "$SNAP" --target / --include /home/ejs/services/immich/library --overwrite if-changed` (**no** `--delete`: it would remove `immich/postgres`) |
 | `coregateway-api` exits: permission denied on `/run/secrets/jwt_private_key` | Key group/mode | `sudo chgrp 10001 jwt_ed25519.pem && chmod 640 jwt_ed25519.pem` |
 | Gateway backups fail | `~/services/coregateway/backups` not owned by 10001 | `sudo chown 10001:10001 ~/services/coregateway/backups` |
-| `coreban-api` or the vault worker won't start: bind source path does not exist | A `~/vault` folder is missing | Re-run §6 for `/home/ejs/vault` (don't create it empty: the worker would treat the pages as deleted) |
+| `coreban-api` or the vault worker won't start: bind source path does not exist | A `~/vault` folder is missing | `restic restore "$SNAP" --target / --include /home/ejs/vault --overwrite if-changed` (don't create it empty: the worker would treat the pages as deleted) |
 | `coredb-restore.sh` stops on an `EXTENSION` entry | A pg17-era dump was used | Use the newest `-pg18` dump; see `coredb-local-postgres.md` §4 |
 | `web` unreachable on `:3000` over the tailnet | `TAILSCALE_IP` was empty when compose ran | `make stack-down && make stack-up` (sets it) |
 | Port 5433 already in use | Another Postgres on the target | Stop it; `compose.yml` expects 5433 on both sides |
