@@ -1,0 +1,810 @@
+# Homelab restore: move every running service to another machine (Compose)
+
+Rebuilds the homelab's running Docker Compose services on a second machine
+from the restic repository in Backblaze B2, with the same configs, the same
+image versions and the same data, then moves the `*.local.ejsadiarin.com`
+names over to it.
+
+It is written for a person or an agent to follow top to bottom. Every block
+that can destroy data starts with a hostname guard. Run `hostname` whenever
+you're unsure which machine you're on.
+
+Related runbooks (in `~/personal/coregateway/docs/deploy/`). This document
+uses their commands and links to them for the details:
+
+| Runbook | Used for |
+|---|---|
+| `immich-restore-drill.md` | Immich in depth: the checks for every original file in §9 and the troubleshooting table in §13 |
+| `coredb-local-postgres.md` §5 | Rebuilding the coregateway Postgres from nothing |
+| `coredb-backup-restore.md` | How the gateway's `pg_dump` files work |
+| `gateway-signing-key.md` | Permissions on the JWT key under Compose |
+| `coreban-vault.md` | The vault worker. **Its rule for agents applies here too:** never read or list files under `~/vault` beyond `~/vault/core` |
+
+- [0. What runs today](#0-what-runs-today)
+- [1. Rules](#1-rules)
+- [2. Phase 0: close the gaps in the backup (on `homelab`, once)](#2-phase-0-close-the-gaps-in-the-backup-on-homelab-once)
+- [3. Phase 1: prepare the target](#3-phase-1-prepare-the-target)
+- [4. Phase 2: first restore pass (`homelab` still live)](#4-phase-2-first-restore-pass-homelab-still-live)
+- [5. Phase 3: freeze `homelab` and take the final backup](#5-phase-3-freeze-homelab-and-take-the-final-backup)
+- [6. Phase 4: final restore pass](#6-phase-4-final-restore-pass)
+- [7. Phase 5: bring the services up](#7-phase-5-bring-the-services-up)
+- [8. Phase 6: cut over](#8-phase-6-cut-over)
+- [9. Phase 7: verify](#9-phase-7-verify)
+- [10. Rollback](#10-rollback)
+- [11. After the move](#11-after-the-move)
+- [12. Troubleshooting](#12-troubleshooting)
+- [Run log](#run-log)
+
+---
+
+## 0. What runs today
+
+Taken from `docker ps` on `homelab` on 2026-12-12. **Only these stacks are
+in scope.** The other folders in `~/services` (authentik, portainer, beszel,
+adguardhome, keeper, …) are not running and are not restored here.
+
+| Stack | Compose project dir | Containers | State on disk | How the backup holds it | Restored by |
+|---|---|---|---|---|---|
+| traefik | `~/services/traefik` | `traefik` | `data/acme.json` (wildcard cert), `traefik.yml`, `config.yml`, `.env` (Cloudflare token, dashboard auth) | Files | Files only |
+| ntfy | `~/services/ntfy` | `ntfy` | `etc/server.yml`, `etc/user.db` (users, ACLs, tokens; SQLite) | Files | Files only |
+| glance | `~/services/glance` | `glance` | `config/glance.yml` | Files | Files only |
+| bentopdf | `~/services/bentopdf` | `bentopdf` | None (stateless) | Compose file (recreated 2026-12-12, §2.2) | Files only |
+| gitea | `~/services/gitea` | `gitea-server`, `gitea-db` (postgres:14) | `data/git`, `data/gitea` and `gitea-db/` are **excluded**; `data/ssh` (the server's SSH host keys) is kept. `backups/gitea-dump-*.zip` (last 3, made by `,backup-homelab`) is the backup | Gitea dump zip + `data/ssh` + `.env` + compose file | Unzip the dump, import its SQL (§7.4) |
+| immich | `~/services/immich` | `immich_server`, `immich_machine_learning`, `immich_redis`, `immich_postgres` | `library/` (209 GB, the irreplaceable part). `postgres/` is **excluded**. Immich's own dumps are in `library/backups/` | Files + Immich DB dump | Files, then load the dump with `psql` (§7.5) |
+| coregateway | `~/personal/coregateway` (source tree, built locally) + `~/services/coregateway` (data) | `postgres` (pg18 on :5433), `coregateway-api`, `corefinance-api`, `corefinance-cron-worker`, `coredraw-api`, `coreban-api`, `coreban-vault-worker`, `web` | Secrets: `.env`, `services/{corefinance,coredraw,coreban}/.env`, `jwt_ed25519.pem`. Data: `~/services/coregateway/pgdata` (live cluster), `~/services/coregateway/backups` (gateway `pg_dump` files). Bind mounts: `~/vault/core`, `~/vault/Personal/Journal`, `~/vault/assets` | Both paths, minus `pgdata` (live cluster) and `node_modules` (added 2026-12-12, §2.1) | Rebuild the cluster, `pg_restore` the newest gateway dump, build the images (§7.6) |
+
+Also in the backup and needed: `~/vault` (Obsidian vault + `,backup-homelab`
+itself under `wizardry/scripts-magic-spells`), `~/services/restic`
+(credentials), `~/.password-store`, `~/dlsu`.
+
+### Images
+
+The compose files keep their floating tags (`latest`, `release`), so a restore
+pulls whatever is current that day. That's accepted. For reference, the
+versions running on 2026-12-12: Traefik v3.7.18, Immich v3.4.1 (the Immich
+dump's file name carries the version that wrote it), Gitea 1.23.4, Glance
+v0.8.4, coredb Postgres 18.7, gitea-db Postgres 14.20, Immich Postgres 14.19.
+The coregateway images are built from the restored source tree.
+
+### Host facts the services depend on
+
+| Fact | Value on `homelab` | Why it matters |
+|---|---|---|
+| OS / arch | Debian 12, x86_64 | Same images, same restic build |
+| User | `ejs`, UID/GID 1000 | Restic restores numeric owners. ntfy, coreban and the gitea `git` user run as 1000 |
+| Time zone | `Asia/Manila` (`/etc/timezone`, `/etc/localtime` are bind-mounted by gitea and glance) | The files must exist on the target |
+| Docker | 29.9.3, Compose v5.7.0 | Compose `start_interval` and `bind.create_host_path` need a recent Compose |
+| restic | 0.17.3 | `restore --overwrite if-changed --delete` needs ≥ 0.17 |
+| Docker network | `proxy` (external, shared by every stack) | Must exist before any `up` |
+| Tailscale | Tailnet IP `100.117.44.99` | coregateway `web` and `coregateway-api` also bind to it (`TAILSCALE_IP`) |
+| DNS | `*.local.ejsadiarin.com` is a CNAME to `homelab.local.ejsadiarin.com`, an A record pointing at `100.117.44.99` (Cloudflare) | Cutover is **one record change** |
+| `/etc/hosts` | `127.0.0.1 coredb` | `make migrate-*` and coregateway scripts from the host |
+| Host ports | 80, 443, 222 (traefik), 2221 (gitea SSH); loopback 3000, 5433, 6969, 6971, 6972, 8080 | Must be free on the target. The host's own Debian Postgres has 5432, so coredb uses 5433 |
+| Syncthing | `syncthing@ejs` (system unit), shares `~/vault` | The coreban vault worker relies on it to carry `~/vault/core` to other devices |
+
+---
+
+## 1. Rules
+
+1. **Only one machine writes at a time.** Some services have effects outside
+   the machine: coreban's attachment cleaner **deletes objects in the shared
+   R2 bucket**, the vault worker uploads to it, the corefinance cron worker runs
+   scheduled jobs, Syncthing pushes `~/vault` to your other devices, and the
+   Immich phone app uploads to whichever server the DNS name points at. Two
+   live copies at once can delete or fork data. So:
+   - Phases 1, 2 and 4 only restore **files** on the target. Nothing starts.
+   - Services start on the target (Phase 5) only after `homelab` is frozen
+     (Phase 3).
+   - Syncthing starts on the target only after it is stopped on `homelab`.
+2. **Never run a restore or a database load on `homelab`.** The paths are
+   the same on both machines. Blocks with a guard start with
+   `[ "$(hostname)" != homelab ] &&`.
+3. Do not print secrets. Never `cat` the `.env` files, `restic-env`,
+   `restic-password`, `jwt_ed25519.pem`, `acme.json` or `ntfy/etc/user.db`.
+   To check that a variable exists, use
+   `grep -o '^[A-Z_]*=' <file>`.
+4. Keep `homelab`'s data untouched until §11 says it can go. It is the
+   rollback.
+
+---
+
+## 2. Phase 0: close the gaps in the backup (on `homelab`, once)
+
+Until 2026-12-12 the backup **could not reproduce this machine**:
+coregateway and bentopdf were missing. 2.1 to 2.3 were applied on
+2026-12-12. They're recorded here so you know what the backup holds. Before
+a move, only 2.4 and 2.5 need doing.
+
+### 2.1 `,backup-homelab` backs up coregateway and bentopdf (done)
+
+File: `~/vault/wizardry/scripts-magic-spells/,backup-homelab`. Three new
+targets:
+
+| Variable | Path | Why |
+|---|---|---|
+| `BENTOPDF` | `~/services/bentopdf` | Its compose file |
+| `COREGATEWAY_DATA` | `~/services/coregateway` | `backups/` (the gateway's `pg_dump` files: the database backup) and `neon-final/` |
+| `COREGATEWAY_SRC` | `~/personal/coregateway` | The source tree the images are built from, with `.env`, `services/*/.env` and `jwt_ed25519.pem` |
+
+New excludes: `~/services/coregateway/pgdata` (the live cluster: copying its
+files while it runs doesn't give a consistent backup, see
+`coredb-local-postgres.md` §1), plus `node_modules`, `web/node_modules`,
+`web/test-results` and `web/playwright-report` in the source tree.
+
+The source tree is about 300 MB without `node_modules`. That includes `.git`
+and the three submodules' histories under `.git/modules`. Backing up the
+whole tree, not only the secrets, gives the target the exact working tree
+the running images were built from, uncommitted changes included.
+
+### 2.2 bentopdf's compose file (done)
+
+`~/services/bentopdf/compose.yml` had been deleted while the container kept
+running. It was rebuilt from the container's settings: the image, the
+`proxy` network, `restart: unless-stopped` and the Traefik labels for
+`bentopdf.local.ejsadiarin.com`. It has no ports and no volumes. Commit it:
+`git add bentopdf/compose.yml` in `~/services`.
+
+`docker compose up --dry-run` says the container would be recreated. This
+happens for every stack on `homelab`, even ones whose files haven't changed:
+the containers were created by Compose 2.40.2 and the host now runs 5.7.0,
+which computes the config hash differently. Their settings match.
+
+### 2.3 Gitea's SSH host keys (done)
+
+These are the **Gitea server's own** host keys for port 2221, in
+`~/services/gitea/data/ssh`. They're not your user's `~/.ssh` keys. The
+script used to exclude all of `gitea/data`. It now excludes only
+`data/git` and `data/gitea` (both are in the Gitea dump), so `data/ssh` is
+backed up. After a restore, clients connect to
+`gitea.local.ejsadiarin.com:2221` without a "REMOTE HOST IDENTIFICATION HAS
+CHANGED" warning.
+
+### 2.4 Credentials that don't depend on `homelab`
+
+`~/services/restic` and `~/.password-store` are **inside** the backup they
+unlock. Before the move, make sure the four restic values (B2 key ID, B2
+application key, `RESTIC_REPOSITORY`, repository password) are available on
+the target or in a password manager that doesn't run on `homelab`.
+`immich-restore-drill.md` §3 has the details.
+
+### 2.5 Back up, and prove the snapshot is complete
+
+```sh
+,backup-homelab
+source ~/services/restic/restic-env
+SNAP=$(sudo -E restic --cache-dir /root/.cache/restic snapshots --latest 1 --json | python3 -c 'import json,sys;print(json.load(sys.stdin)[0]["short_id"])')
+R() { sudo -E restic --cache-dir /root/.cache/restic "$@"; }
+
+for p in \
+  /home/ejs/services/traefik/data/acme.json \
+  /home/ejs/services/traefik/.env \
+  /home/ejs/services/ntfy/etc/user.db \
+  /home/ejs/services/glance/config/glance.yml \
+  /home/ejs/services/bentopdf/compose.yml \
+  /home/ejs/services/gitea/.env \
+  /home/ejs/services/immich/.env \
+  /home/ejs/personal/coregateway/.env \
+  /home/ejs/personal/coregateway/jwt_ed25519.pem \
+  /home/ejs/personal/coregateway/services/coreban/.env \
+  /home/ejs/personal/coregateway/services/corefinance/.env \
+  /home/ejs/personal/coregateway/services/coredraw/.env \
+  /home/ejs/personal/coregateway/compose.yml \
+  /home/ejs/services/restic/restic-env ; do
+  R ls "$SNAP" "$p" | grep -qx "$p" && echo "ok      $p" || echo "MISSING $p"
+done
+R ls "$SNAP" /home/ejs/services/gitea/backups          | grep -c 'gitea-dump-.*\.zip$'    # ≥ 1
+R ls "$SNAP" /home/ejs/services/immich/library/backups | grep -c 'immich-db-backup-'      # ≥ 1
+R ls "$SNAP" /home/ejs/services/coregateway/backups    | grep -c 'coredb-.*-pg18\.dump$'  # ≥ 1
+R ls "$SNAP" /home/ejs/services/coregateway/pgdata | head -1                             # prints nothing
+R ls "$SNAP" /home/ejs/services/gitea/data/ssh | grep -c '_key$'                         # ≥ 1 (file names only)
+R ls "$SNAP" /home/ejs/services/gitea/data/git | head -1                                 # prints nothing
+```
+
+Every line must say `ok` and every count must be at least 1 before you
+continue.
+
+---
+
+## 3. Phase 1: prepare the target
+
+Below, `<target>` is the new machine.
+
+### 3.1 Requirements
+
+| Need | Check |
+|---|---|
+| Linux x86_64. Debian 12 or newer recommended | `uname -m; . /etc/os-release; echo $PRETTY_NAME` |
+| User `ejs` with UID/GID 1000 | `id ejs` → `uid=1000(ejs) gid=1000(ejs)` |
+| **About 260 GB free** under `/home` (immich 209 G, vault 6.4 G, gitea dumps up to 11 G plus 4 G unzipped, coregateway 1 G with `node_modules` rebuilt, image layers ~15 G) | `df -h /home` |
+| `/home/ejs/services` and `/home/ejs/personal/coregateway` don't exist yet | `ls` fails on both |
+| Ports free: 80, 443, 222, 2221 and loopback 3000, 5433, 6969, 6971, 6972, 8080 | `sudo ss -ltnp \| grep -E ':(80\|443\|222\|2221\|3000\|5433\|6969\|6971\|6972\|8080)\b'` prints nothing |
+| Time zone `Asia/Manila`, and `/etc/timezone` exists | `sudo timedatectl set-timezone Asia/Manila; cat /etc/timezone` |
+| Docker ≥ 29 with the Compose plugin ≥ 2.40 | `docker version -f '{{.Server.Version}}'; docker compose version` |
+| restic ≥ 0.17.3 | `restic version` (Debian 12 ships 0.14: install the release build, see `immich-restore-drill.md` §5) |
+| Tailscale joined to the tailnet | `tailscale ip -4`. Write the address down as `<TARGET_TS_IP>` |
+| `unzip`, `git`, `make`, `tmux` | `sudo apt install -y unzip git make tmux bzip2` |
+| `ejs` in the `docker` group | `id -nG ejs \| grep -w docker` |
+
+### 3.2 restic credentials on the target
+
+Keep them outside `/home/ejs/services`, so the restore never overwrites them
+partway through:
+
+```sh
+[ "$(hostname)" != homelab ] || { echo "STOP: this is homelab"; exit 1; }
+sudo install -d -m 700 /etc/restic
+sudoedit /etc/restic/restic-env        # 4 lines, see below
+sudoedit /etc/restic/restic-password   # one line: the repository password
+sudo chmod 600 /etc/restic/restic-env /etc/restic/restic-password
+```
+
+```sh
+export AWS_ACCESS_KEY_ID=<B2 key ID>
+export AWS_SECRET_ACCESS_KEY=<B2 application key>
+export RESTIC_REPOSITORY=<same value as on homelab>
+export RESTIC_PASSWORD_FILE=/etc/restic/restic-password
+```
+
+Check (in a root shell):
+
+```sh
+sudo -i
+source /etc/restic/restic-env
+restic snapshots --latest 3     # the Phase 0 snapshot is listed
+restic check                    # "no errors were found"
+```
+
+---
+
+## 4. Phase 2: first restore pass (`homelab` still live)
+
+This moves the 220+ GB while `homelab` keeps running. Phase 4 only fetches
+what changed after this. Run it inside `tmux`. It takes hours at home
+broadband speeds.
+
+```sh
+sudo -i
+source /etc/restic/restic-env
+[ "$(hostname)" != homelab ] && \
+restic restore latest --target / \
+  --include /home/ejs/services \
+  --include /home/ejs/personal/coregateway \
+  --include /home/ejs/vault \
+  --include /home/ejs/.password-store \
+  --include /home/ejs/dlsu
+```
+
+Write down the snapshot ID it restored (`restic snapshots --latest 1`).
+
+**Check**
+
+```sh
+du -sh /home/ejs/services/immich/library                       # close to 209G
+ls /home/ejs/services/immich/postgres /home/ejs/services/gitea/gitea-db \
+   /home/ejs/services/coregateway/pgdata 2>&1 | grep -c 'No such'   # 3: all excluded, as expected
+ls -l /home/ejs/services/traefik/data/acme.json                # -rw------- ejs ejs
+ls -l /home/ejs/personal/coregateway/jwt_ed25519.pem
+exit
+```
+
+---
+
+## 5. Phase 3: freeze `homelab` and take the final backup
+
+Downtime starts here and ends at §8. Do it in this order, **on `homelab`**.
+
+### 5.1 Immich: fresh database dump, then stop
+
+1. Web UI → **Administration → Job Queues → Create job → Create Database
+   Dump**.
+2. `ls -lt ~/services/immich/library/backups | head -2`: the newest dump is
+   minutes old.
+3. Record the baseline (`immich-restore-drill.md` §4 step 3):
+
+   ```sh
+   docker exec immich_postgres psql -U postgres -d immich -At -c "
+     select 'assets', count(*) from asset union all select 'albums', count(*) from album
+     union all select 'faces', count(*) from asset_face union all select 'users', count(*) from \"user\";"
+   ```
+
+4. `cd ~/services/immich && docker compose down`
+
+   Use `down`, not `stop`: these containers have `restart: always`, and a
+   stopped one comes back if Docker restarts. `down` keeps every bind-mounted
+   file and the model cache.
+
+### 5.2 coregateway: stop the writers, take a manual backup, stop the rest
+
+```sh
+cd ~/personal/coregateway
+docker compose stop corefinance-api corefinance-cron-worker coredraw-api coreban-api coreban-vault-worker
+```
+
+In Core (`https://core.local.ejsadiarin.com`) → admin **Backups** → **Back up
+now**. Then check for the new file:
+
+```sh
+sudo ls -lt ~/services/coregateway/backups | head -2     # coredb-manual-<now>-pg18.dump
+```
+
+Record the baseline: the exact row count of every table. Keep the file
+outside the backup, and copy it to the target for §9 check 9:
+
+```sh
+docker compose exec -T postgres psql -p 5433 -U neondb_owner -d coredb -At > /tmp/coredb-baseline.txt <<'SQL'
+select format('select %L, count(*) from %I.%I', schemaname||'.'||tablename, schemaname, tablename)
+from pg_tables where schemaname like 'core%' order by 1 \gexec
+SQL
+wc -l /tmp/coredb-baseline.txt          # one line per table (29 on 2026-11-30)
+docker compose down
+```
+
+### 5.3 The rest, then the final backup
+
+Gitea must still be running: `,backup-homelab` makes its dump with
+`docker exec`. Don't push to Gitea from now on.
+
+```sh
+cd ~/services/ntfy     && docker compose down
+cd ~/services/glance   && docker compose down
+cd ~/services/bentopdf && docker compose down
+,backup-homelab                                   # gitea dump + restic backup + restic check
+cd ~/services/gitea    && docker compose down
+sudo systemctl stop syncthing@ejs
+```
+
+Leave traefik up for now. It only serves the old machine until DNS moves.
+
+Write down the final snapshot ID:
+
+```sh
+source ~/services/restic/restic-env
+sudo -E restic --cache-dir /root/.cache/restic snapshots --latest 1
+```
+
+Re-run the checks in §2.5 against this snapshot.
+
+---
+
+## 6. Phase 4: final restore pass
+
+On the target. `--overwrite if-changed` skips files whose size and mtime
+match, so this pass downloads only what changed since Phase 2. `--delete`
+removes files that no longer exist in the snapshot (for example Gitea dumps
+that the script rotated out). Preview first:
+
+```sh
+sudo -i
+source /etc/restic/restic-env
+SNAP=<final snapshot ID from 5.3>
+INC=(--include /home/ejs/services --include /home/ejs/personal/coregateway \
+     --include /home/ejs/vault --include /home/ejs/.password-store --include /home/ejs/dlsu)
+
+[ "$(hostname)" != homelab ] && \
+restic restore "$SNAP" --target / "${INC[@]}" --overwrite if-changed --delete --dry-run -vv \
+  | grep -vE '^unchanged' | tail -40
+```
+
+If the list contains only what you expect (new dumps, changed configs, recent
+photos), run it for real and verify it:
+
+```sh
+[ "$(hostname)" != homelab ] && \
+restic restore "$SNAP" --target / "${INC[@]}" --overwrite if-changed --delete --verify
+exit
+```
+
+`--verify` re-reads every restored file and compares it with the repository.
+
+---
+
+## 7. Phase 5: bring the services up
+
+Everything from here runs as `ejs` on the target, unless a command says `sudo`.
+
+```sh
+[ "$(hostname)" != homelab ] || { echo "STOP: this is homelab"; exit 1; }
+```
+
+### 7.1 Pull the images
+
+The tags float (§0, Images), so this gets whatever is current today. Pull
+everything first, so any registry or rate-limit problem shows up before a
+stack is half started:
+
+```sh
+for d in traefik ntfy glance bentopdf gitea immich; do (cd ~/services/$d && docker compose pull); done
+docker pull postgres:18
+```
+
+If Immich is now newer than the version that wrote the dump (in the dump's
+file name, §7.5), that's fine: the server migrates the database forward when
+it first starts. Never go the other way. An Immich **older** than the dump
+won't start against it.
+
+### 7.2 Network and Traefik
+
+```sh
+docker network create proxy
+cd ~/services/traefik
+docker compose up -d
+docker exec traefik tail -n 20 /var/log/traefik/traefik.log   # no "unable to obtain ACME certificate"
+curl -sS -o /dev/null -w '%{http_code} tls=%{ssl_verify_result}\n' \
+  --resolve traefik-dashboard.local.ejsadiarin.com:443:127.0.0.1 \
+  https://traefik-dashboard.local.ejsadiarin.com
+#   401 tls=0  → Traefik answers with the restored wildcard cert
+```
+
+If `acme.json` isn't mode `600`, Traefik ignores it: `chmod 600 data/acme.json`.
+
+### 7.3 ntfy, glance, bentopdf (files only)
+
+```sh
+for s in ntfy glance bentopdf; do (cd ~/services/$s && docker compose up -d); done
+docker ps --filter name=ntfy --format '{{.Status}}'   # (healthy) within a minute
+```
+
+### 7.4 Gitea: load the dump
+
+`data/` and `gitea-db/` are not in the backup. Both are rebuilt from the
+newest `gitea-dump-*.zip`. The database must be loaded **before**
+`gitea-server` starts, or Gitea creates an empty schema that collides with
+the import.
+
+```sh
+cd ~/services/gitea
+[ "$(hostname)" != homelab ] || exit 1
+ls gitea-db 2>&1 | grep -c 'No such'             # 1: excluded, as expected
+ls data                                          # only "ssh" (host keys, §2.3); git/ and gitea/ come from the dump
+
+Z=$(ls -t backups/gitea-dump-*.zip | head -1); echo "$Z"
+W=$(mktemp -d /tmp/gitea-restore.XXXX)
+unzip -q "$Z" -d "$W"
+ls "$W"                                         # app.ini  data  gitea-db.sql  log  repos  (maybe custom)
+
+# 1. Database
+docker compose up -d db
+until docker exec gitea-db pg_isready -q; do sleep 2; done; sleep 3
+set -a; . ./.env; set +a                         # POSTGRES_USER / POSTGRES_DB, nothing printed
+docker exec -i gitea-db psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" \
+  -v ON_ERROR_STOP=1 --single-transaction -q < "$W/gitea-db.sql" > /tmp/gitea-restore.log 2>&1
+echo "psql exit=$?"                              # 0
+unset POSTGRES_PASSWORD
+
+# 2. Files (paths for the Docker image: APP_DATA_PATH=/data/gitea, repos in /data/git/repositories)
+sudo mkdir -p data/gitea/conf data/git/repositories
+sudo cp -a "$W/data/."  data/gitea/
+sudo cp -a "$W/repos/." data/git/repositories/
+[ -d "$W/custom" ] && sudo cp -a "$W/custom/." data/gitea/
+sudo cp "$W/app.ini" data/gitea/conf/app.ini
+sudo chown -R 1000:1000 data/gitea data/git
+sudo rm -rf "$W"
+
+# 3. Start, then fix the hooks (required after a restore: they hold absolute paths)
+docker compose up -d server
+docker exec -u git gitea-server gitea -c /data/gitea/conf/app.ini admin regenerate hooks
+docker exec -u git gitea-server gitea -c /data/gitea/conf/app.ini doctor check
+```
+
+`doctor check` must end without `[E]` lines. This follows Gitea's documented
+restore for Docker (docs.gitea.com → Backup and Restore).
+
+### 7.5 Immich: load the dump, then start
+
+The summary is below. For details and troubleshooting, see
+`immich-restore-drill.md` §8. Skip its `sed` that renames the host: this is
+the real instance.
+
+```sh
+cd ~/services/immich
+[ "$(hostname)" != homelab ] || exit 1
+ls postgres 2>&1 | grep -c 'No such'                         # 1: excluded, as expected
+find library -maxdepth 2 -name .immich | wc -l               # 6 (sudo if permission denied)
+
+DUMP=$(sudo ls -t library/backups/ | grep '^immich-db-backup-.*\.sql\.gz$' | head -1)
+DUMP=library/backups/$DUMP
+VER=$(basename "$DUMP" | sed -E 's/.*-(v[0-9.]+)-pg.*/\1/'); echo "$DUMP → $VER"   # v3.4.1
+sudo gunzip -t "$DUMP" && echo "archive ok"
+grep -o '^DB_[A-Z_]*=' .env                                  # DB_USERNAME / DB_DATABASE_NAME exist
+
+docker compose create
+docker start immich_postgres
+until docker exec immich_postgres psql -U postgres -d immich -Atc 'select 1' >/dev/null 2>&1; do sleep 2; done; sleep 5
+
+[ "$(hostname)" != homelab ] && \
+sudo gunzip --stdout "$DUMP" \
+  | sed "s/SELECT pg_catalog.set_config('search_path', '', false);/SELECT pg_catalog.set_config('search_path', 'public, pg_catalog', true);/g" \
+  | docker exec -i immich_postgres psql --dbname=immich --username=postgres \
+      --single-transaction --set ON_ERROR_STOP=on > /tmp/immich-restore.log 2>&1
+echo "psql exit=$?"                                          # 0
+
+docker compose up -d
+docker compose logs -f immich-server     # wait for "Immich Server is listening", then Ctrl-C
+```
+
+If `.env` has values other than `postgres` / `immich` for `DB_USERNAME` /
+`DB_DATABASE_NAME`, use those in the commands above.
+
+### 7.6 coregateway: rebuild the database, then build and start
+
+Based on `coredb-local-postgres.md` §5. The restored tree is the exact
+working tree from `homelab`, including the submodules.
+
+```sh
+cd ~/personal/coregateway
+[ "$(hostname)" != homelab ] || exit 1
+git log --oneline -1                      # same commit as homelab (c721be5 on 2026-12-12)
+git submodule status                      # no leading '-' or '+'
+ls ~/services/coregateway/pgdata 2>&1 | grep -c 'No such'       # 1
+sudo ls -lt ~/services/coregateway/backups | head -3            # the 5.2 manual dump is newest
+
+# Host setup the stack expects
+grep -q ' coredb$' /etc/hosts || echo '127.0.0.1 coredb' | sudo tee -a /etc/hosts
+sudo chgrp 10001 jwt_ed25519.pem && chmod 640 jwt_ed25519.pem   # gateway-signing-key.md
+sudo chown 10001:10001 ~/services/coregateway/backups
+ls -d ~/vault/core ~/vault/Personal/Journal ~/vault/assets      # all three exist; the containers refuse to create them
+```
+
+**Step 1: create the cluster** (an empty `pgdata`; the owner password comes
+from `MIGRATION_URL` and isn't printed):
+
+```sh
+mkdir -p ~/services/coregateway/pgdata
+OWNER_PW=$(sed -n 's/^MIGRATION_URL=//p' .env | sed -E 's#^[^:]+://[^:]+:([^@]+)@.*#\1#')
+docker run -d --name coredb-init -e POSTGRES_USER=neondb_owner -e POSTGRES_DB=coredb \
+  -e POSTGRES_PASSWORD="$OWNER_PW" \
+  -v ~/services/coregateway/pgdata:/var/lib/postgresql postgres:18
+unset OWNER_PW
+docker logs -f coredb-init      # wait for "PostgreSQL init process complete", then Ctrl-C
+docker rm -f coredb-init
+export TAILSCALE_IP=$(tailscale ip -4 | head -1)
+docker compose up -d postgres
+```
+
+**Step 2: runtime roles.** Roles are not in a dump. Their passwords come
+from each `DATABASE_URL`:
+
+```sh
+pw() { sed -n 's/^DATABASE_URL=//p' "$1" | sed -E 's#^[^:]+://[^:]+:([^@]+)@.*#\1#'; }
+docker compose exec -T postgres psql -p 5433 -U neondb_owner -d coredb -v ON_ERROR_STOP=1 \
+  -v gw="$(pw .env)" -v cf="$(pw services/corefinance/.env)" \
+  -v cd="$(pw services/coredraw/.env)" -v cb="$(pw services/coreban/.env)" <<'SQL'
+CREATE ROLE coregateway_role LOGIN PASSWORD :'gw';
+CREATE ROLE corefinance_role LOGIN PASSWORD :'cf';
+CREATE ROLE coredraw_role   LOGIN PASSWORD :'cd';
+CREATE ROLE coreban_role    LOGIN PASSWORD :'cb';
+ALTER ROLE coregateway_role SET search_path = coregateway;
+ALTER ROLE corefinance_role SET search_path = corefinance;
+ALTER ROLE coredraw_role   SET search_path = coredraw;
+ALTER ROLE coreban_role    SET search_path = coreban;
+SQL
+```
+
+**Step 3: restore the newest dump** (the manual one from §5.2) and check it.
+The script compares every table's row count with the dump and checks each
+role's grants:
+
+```sh
+F=$(sudo ls -t ~/services/coregateway/backups | grep -E '^coredb-.*-pg18\.dump$' | head -1)
+sudo cp ~/services/coregateway/backups/"$F" /tmp/"$F" && sudo chown "$USER" /tmp/"$F"
+scripts/coredb-restore.sh /tmp/"$F" coredb --replace
+#   ends with: rows match: N tables, M rows ... == coredb restored and verified
+rm /tmp/"$F"
+```
+
+**Step 4: build and start everything.** `make stack-up` sets `TAILSCALE_IP`
+to this machine's tailnet address and runs `docker compose up -d --build`:
+
+```sh
+make stack-up
+docker compose ps        # 8 services up; postgres and coregateway-api (healthy)
+```
+
+The build fetches Go modules, npm packages and the Dockerfiles' base images
+from the internet. The base images use floating tags, so the rebuilt layers
+can differ slightly from `homelab`'s even though the source is identical.
+
+### 7.7 Syncthing
+
+Only after `homelab`'s Syncthing is stopped (§5.3):
+
+```sh
+sudo apt install -y syncthing
+sudo systemctl enable --now syncthing@ejs
+```
+
+Pair the target as a new device with your other devices and share `~/vault`
+with the same folder ID. The restored `~/vault` already matches the
+snapshot, so Syncthing compares it and only transfers what changed. Don't
+copy `homelab`'s Syncthing config: two machines with the same device ID
+confuse every peer.
+
+---
+
+## 8. Phase 6: cut over (Cloudflare DNS)
+
+How the names resolve today (checked 2026-12-12 with `dig @1.1.1.1`):
+
+```text
+*.local.ejsadiarin.com        CNAME  homelab.local.ejsadiarin.com   (TTL 300)
+homelab.local.ejsadiarin.com  A      100.117.44.99                  (TTL 300, homelab's tailnet IP)
+```
+
+Every service name (`immich`, `gitea`, `ntfy`, `glance`, `core`, `bentopdf`,
+`traefik-dashboard`, and Gitea SSH on port 2221) goes through that one A
+record. **Moving the services means changing that one record's IP.** Leave
+the wildcard CNAME alone.
+
+The address is a Tailscale `100.x` address, so only devices on your tailnet
+can reach it. That's why the record must stay **DNS only** (grey cloud):
+Cloudflare's proxy can't reach a tailnet address.
+
+### 8.1 Before you change it
+
+1. Get the target's tailnet address. On the target:
+
+   ```sh
+   tailscale ip -4          # e.g. 100.x.y.z  →  <TARGET_TS_IP>
+   ```
+
+2. From the laptop (on the tailnet), check that the target already serves the
+   names, without touching DNS: `--resolve` sends the request to the target
+   for this one command only:
+
+   ```sh
+   for h in immich gitea ntfy glance core bentopdf; do
+     printf '%-10s ' $h
+     curl -sS -o /dev/null -w '%{http_code} tls=%{ssl_verify_result}\n' \
+       --resolve $h.local.ejsadiarin.com:443:<TARGET_TS_IP> https://$h.local.ejsadiarin.com
+   done
+   #   every line: 200 (or 30x / 401) and tls=0
+   ```
+
+   For a look in the browser before the switch, add
+   `<TARGET_TS_IP> immich.local.ejsadiarin.com` (and the other names) to the
+   laptop's `/etc/hosts`. **Remove those lines afterwards**, or the laptop
+   keeps going to that address whatever DNS says.
+
+3. Write down the old value, `100.117.44.99`. You need it for a rollback
+   (§10).
+
+### 8.2 Change the record
+
+1. Log in at <https://dash.cloudflare.com> → select **ejsadiarin.com** →
+   **DNS** → **Records**.
+2. In the search box, type `homelab.local`. Find the row **Type `A`, Name
+   `homelab.local`, Content `100.117.44.99`**.
+   - Don't edit the `*.local` CNAME row.
+3. Click **Edit** on the A row:
+   - **IPv4 address:** `<TARGET_TS_IP>`
+   - **Proxy status:** DNS only (grey cloud). Leave it as it is.
+   - **TTL:** Auto. Leave it as it is.
+4. **Save**.
+
+### 8.3 Wait for it, then check
+
+The TTL is 300 s, so resolvers can serve the old address for up to five
+minutes.
+
+```sh
+dig +short homelab.local.ejsadiarin.com @1.1.1.1      # <TARGET_TS_IP>
+dig +short immich.local.ejsadiarin.com  @1.1.1.1      # homelab.local.ejsadiarin.com. / <TARGET_TS_IP>
+dig +short immich.local.ejsadiarin.com                # same, through the laptop's own resolver
+```
+
+If the laptop's resolver still answers with the old IP after five minutes,
+flush its cache. On systemd-resolved that's `resolvectl flush-caches`; on
+macOS it's `sudo dscacheutil -flushcache; sudo killall -HUP mDNSResponder`.
+Phones: toggle Wi-Fi or airplane mode once.
+
+### 8.4 Retire the old address
+
+1. On `homelab`, stop the old Traefik, so a client with a stale cache gets
+   "connection refused" instead of the frozen old services:
+
+   ```sh
+   [ "$(hostname)" = homelab ] && cd ~/services/traefik && docker compose down
+   ```
+
+2. Gitea over SSH (port 2221) follows the same name. The host keys came back
+   with the restore (§2.3), so clients don't get a warning. If one does
+   anyway: `ssh-keygen -R '[gitea.local.ejsadiarin.com]:2221'`.
+
+Downtime ends here.
+
+### 8.5 The certificate is not affected
+
+Traefik on the target renews the `*.local.ejsadiarin.com` wildcard over
+DNS-01 with the Cloudflare API token in `traefik/.env`. DNS-01 only writes
+`_acme-challenge` TXT records and doesn't care which IP the A record points
+to. The token keeps working as long as it still has **Zone → DNS → Edit** on
+`ejsadiarin.com`.
+
+---
+
+## 9. Phase 7: verify
+
+| # | Check | Command / action | Pass |
+|---|---|---|---|
+| 1 | Containers | `docker ps --format '{{.Names}}\t{{.Status}}' \| sort` | The same 18 names as §0, none restarting |
+| 3 | TLS | `curl -sS -o /dev/null -w '%{http_code} %{ssl_verify_result}\n' https://immich.local.ejsadiarin.com` | `200 0` |
+| 4 | Traefik routes | Open each one: `immich`, `gitea`, `ntfy`, `glance`, `core`, `bentopdf`, `traefik-dashboard` `.local.ejsadiarin.com` | Each loads, with no certificate warning |
+| 5 | Immich rows | The SQL from §5.1 step 3 | Equal to the baseline |
+| 6 | Immich originals | `immich-restore-drill.md` §9.2 (SHA-1 of every original) | `exit=0`, no output |
+| 7 | Immich generated files | `immich-restore-drill.md` §9.3 | 0 missing |
+| 8 | Immich app | Log in, open the oldest photo, play a video, open an album, search "beach" | All work |
+| 9 | coredb | `coredb-restore.sh` output in §7.6 step 3, then the baseline query from §5.2 compared with `diff` against `/tmp/coredb-baseline.txt` copied from `homelab` | "restored and verified"; no differences except gateway session/`last_used_at` tables |
+| 10 | Core app | Log in at `https://core.local.ejsadiarin.com`, open finance, draw, the feed, an attachment image | All load; attachments come from R2 |
+| 11 | Core vault | Settings → Vault | No "The vault worker isn't running" and no problems listed |
+| 12 | Core backups | Admin **Backups** → **Back up now** | A new `coredb-manual-*-pg18.dump` appears |
+| 13 | Gitea | Log in; browse a repo; `git clone ssh://git@gitea.local.ejsadiarin.com:2221/ejs/homelab.git /tmp/t && rm -rf /tmp/t`; push a test branch and delete it | Clone and push work (the push proves the regenerated hooks) |
+| 14 | ntfy | `curl -s https://ntfy.local.ejsadiarin.com/v1/health` | `{"healthy":true}` |
+| 15 | ntfy auth | Your phone app still receives a test message sent with your token | Received (proves `user.db` came back) |
+| 16 | Phone apps | Immich app: let it run a backup | Uploads anything taken during the downtime |
+| 17 | Backup from the new host | `,backup-homelab --dry-run` | Finds `restic-env`, ends in a dry-run success |
+
+Fill in the [run log](#run-log), whether it passed or not.
+
+---
+
+## 10. Rollback
+
+`homelab` still holds all of its data, untouched.
+
+1. In Cloudflare, edit the A record `homelab.local` back to `100.117.44.99` (same steps as §8.2), and wait for it (§8.3).
+2. On the target: `docker compose down` in every stack, and stop Syncthing.
+3. On `homelab`: `docker compose up -d` in traefik, gitea, ntfy, glance,
+   bentopdf, immich, then `make stack-up` in `~/personal/coregateway`, then
+   `sudo systemctl start syncthing@ejs`.
+
+Anything written on the target after the cutover (photos, Core edits, pushes)
+is lost in a rollback, unless you carry it back with the same procedure in
+reverse.
+
+---
+
+## 11. After the move
+
+1. **Back up the new host.** On the target, link `,backup-homelab` into
+   `PATH` and give it a schedule. `homelab` never had one (see the systemd
+   timer in `immich-restore-drill.md` §12). Run it once by hand and check
+   that `restic snapshots` shows the new host name.
+2. **Wait a week, then retire `homelab`.** Keep its disks as they are until
+   one full nightly backup from the new host has succeeded and
+   `restic check --read-data-subset=5%` passes. Then
+   `sudo systemctl disable syncthing@ejs` there and remove the machine from
+   the tailnet.
+3. **Feed the k3s docs.** Copy what this run found (timings, failed checks,
+   surprises) into `immich-k3s-backup-restore.md` and `homelab-k3s.md`. In
+   particular: the gitea and coregateway restores are new; the k3s docs only
+   cover Immich and coredb.
+
+---
+
+## 12. Troubleshooting
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| `restic restore` permission errors, or a root-owned `~/.cache/restic` later | restic run as root with `HOME=/home/ejs` | `,backup-homelab` now passes `--cache-dir /root/.cache/restic`; fix an existing cache with `sudo chown -R ejs:ejs ~/.cache/restic` |
+| A compose `up` fails with `network proxy not found` | §7.2 skipped | `docker network create proxy` |
+| Traefik serves its default certificate | `acme.json` mode isn't 600, or the cert expired and DNS-01 renewal failed | `chmod 600`, restart, read `/var/log/traefik/traefik.log` in the container |
+| Gitea `psql` import: `relation ... already exists` | `gitea-server` ran before the import | `docker compose down`, `sudo rm -rf gitea-db data/gitea data/git`, redo §7.4 |
+| Gitea: push fails with a hook error | Hooks not regenerated | `docker exec -u git gitea-server gitea -c /data/gitea/conf/app.ini admin regenerate hooks` |
+| Gitea: no repos listed, but users exist | `repos/` copied to the wrong place | They belong in `data/git/repositories/<owner>/<repo>.git` |
+| Immich won't start: `.immich` read failure | Part of the library is missing | Re-run §6 for `/home/ejs/services/immich` |
+| `coregateway-api` exits: permission denied on `/run/secrets/jwt_private_key` | Key group/mode | `sudo chgrp 10001 jwt_ed25519.pem && chmod 640 jwt_ed25519.pem` |
+| Gateway backups fail | `~/services/coregateway/backups` not owned by 10001 | `sudo chown 10001:10001 ~/services/coregateway/backups` |
+| `coreban-api` or the vault worker won't start: bind source path does not exist | A `~/vault` folder is missing | Re-run §6 for `/home/ejs/vault` (don't create it empty: the worker would treat the pages as deleted) |
+| `coredb-restore.sh` stops on an `EXTENSION` entry | A pg17-era dump was used | Use the newest `-pg18` dump; see `coredb-local-postgres.md` §4 |
+| `web` unreachable on `:3000` over the tailnet | `TAILSCALE_IP` was empty when compose ran | `make stack-down && make stack-up` (sets it) |
+| Port 5433 already in use | Another Postgres on the target | Stop it; `compose.yml` expects 5433 on both sides |
+
+---
+
+## Run log
+
+Add a row each time this runs, drill or real.
+
+| Date | Source → target | Final snapshot | Phase 2 time | Phase 4 time | Downtime | Result | Notes / doc fixes |
+|---|---|---|---|---|---|---|---|
+| | homelab → | | | | | | |

@@ -1,0 +1,17 @@
+services:
+  bentopdf:
+    image: ghcr.io/alam00000/bentopdf:latest
+    container_name: bentopdf
+    restart: unless-stopped
+    networks:
+      - proxy
+    labels:
+      - traefik.enable=true
+      - traefik.http.routers.bentopdf.entrypoints=https
+      - traefik.http.routers.bentopdf.rule=Host(`bentopdf.local.ejsadiarin.com`)
+      - traefik.http.routers.bentopdf.tls=true
+      - traefik.http.services.bentopdf.loadbalancer.server.port=8080
+
+networks:
+  proxy:
+    external: true
