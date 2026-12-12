@@ -194,7 +194,7 @@ The doc is written for a person at a terminal. For an agent:
   INC=(); for d in traefik ntfy glance bentopdf gitea immich restic coregateway; do INC+=(--include "/home/ejs/services/$d"); done
   INC+=(--include /home/ejs/personal/coregateway --include /home/ejs/vault --include /home/ejs/.password-store --include /home/ejs/dlsu)
   [ "$(hostname)" != homelab ]
-  restic snapshots --latest 3
+  restic snapshots <snapshot ID from §2.5>
   EOF
   ```
 
@@ -291,9 +291,8 @@ the baselines and the snapshot agree.
    `docker compose down`.**
 3. Copy `/tmp/coredb-baseline.txt` to the target's `~/restore-run/` for
    §9 check 9.
-4. `,backup-homelab`, then note the snapshot ID
-   (`sudo -E restic --cache-dir /root/.cache/restic snapshots --latest 1`).
-   That's the snapshot for Phase 4.
+4. `,backup-homelab`, then `,verify-backup`. Its `snapshot under test`
+   ID is the snapshot for Phase 4. It must end with `ALL … CHECKS PASSED`.
 
 #### D2. Start Core without coreban (target, instead of 7.6 step 4)
 
@@ -542,38 +541,27 @@ the target or in a password manager that doesn't run on `homelab`.
 ### 2.5 Back up, and prove the snapshot is complete
 
 ```sh
-,backup-homelab
-source ~/services/restic/restic-env
-SNAP=$(sudo -E restic --cache-dir /root/.cache/restic snapshots --latest 1 --json | python3 -c 'import json,sys;print(json.load(sys.stdin)[0]["short_id"])')
-R() { sudo -E restic --cache-dir /root/.cache/restic "$@"; }
-
-for p in \
-  /home/ejs/services/traefik/data/acme.json \
-  /home/ejs/services/traefik/.env \
-  /home/ejs/services/ntfy/etc/user.db \
-  /home/ejs/services/glance/config/glance.yml \
-  /home/ejs/services/bentopdf/compose.yml \
-  /home/ejs/services/gitea/.env \
-  /home/ejs/services/immich/.env \
-  /home/ejs/personal/coregateway/.env \
-  /home/ejs/personal/coregateway/jwt_ed25519.pem \
-  /home/ejs/personal/coregateway/services/coreban/.env \
-  /home/ejs/personal/coregateway/services/corefinance/.env \
-  /home/ejs/personal/coregateway/services/coredraw/.env \
-  /home/ejs/personal/coregateway/compose.yml \
-  /home/ejs/services/restic/restic-env ; do
-  R ls "$SNAP" "$p" | grep -qx "$p" && echo "ok      $p" || echo "MISSING $p"
-done
-R ls "$SNAP" /home/ejs/services/gitea/backups          | grep -c 'gitea-dump-.*\.zip$'    # ≥ 1
-R ls "$SNAP" /home/ejs/services/immich/library/backups | grep -c 'immich-db-backup-'      # ≥ 1
-R ls "$SNAP" /home/ejs/services/coregateway/backups    | grep -c 'coredb-.*-pg18\.dump$'  # ≥ 1
-R ls "$SNAP" /home/ejs/services/coregateway/pgdata | head -1                             # prints nothing
-R ls "$SNAP" /home/ejs/services/gitea/data/ssh | grep -c '_key$'                         # ≥ 1 (file names only)
-R ls "$SNAP" /home/ejs/services/gitea/data/git | head -1                                 # prints nothing
+,backup-homelab        # ends with "[SUCCESS] Restic backup successful." and a clean check
+,verify-backup         # checks the newest snapshot; or: ,verify-backup <snapshot ID>
 ```
 
-Every line must say `ok` and every count must be at least 1 before you
-continue.
+`,verify-backup` (next to `,backup-homelab` in
+`~/vault/wizardry/scripts-magic-spells`) is read-only, and prints no secret
+contents. It checks:
+- there are no locks, and `restic check` is clean;
+- every file the restore needs is in the snapshot;
+- the newest Gitea, Immich and coredb dumps are there, plus Gitea's SSH host
+  keys;
+- the live database folders and `node_modules`/`dist` are absent;
+- the Immich library is complete in size.
+
+**Expected:** its second line is `snapshot under test: <ID>`, dated just
+now, and the last line is `ALL 29 CHECKS PASSED`. **Write that ID down. It's
+the snapshot every later step uses.** Never work out "the latest snapshot"
+with `restic snapshots --latest 1`. That flag gives the newest snapshot of
+*each* group of host and paths, and this repository has old groups (for
+example, one from 2024 that only covered `/home/ejs/wizardry`) that come
+first in the list.
 
 ---
 
@@ -622,7 +610,7 @@ Check (in a root shell):
 ```sh
 sudo -i
 source /etc/restic/restic-env
-restic snapshots --latest 3     # the Phase 0 snapshot is listed
+restic snapshots <snapshot ID from §2.5>     # lists it: proves the key, address and password
 restic check                    # "no errors were found"
 ```
 
@@ -685,11 +673,13 @@ broadband speeds.
 sudo -i
 source /etc/restic/restic-env
 # INC from §3.4
+SNAP=<snapshot ID from §2.5>
 [ "$(hostname)" != homelab ] && \
-restic restore latest --target / "${INC[@]}"
+restic restore "$SNAP" --target / "${INC[@]}"
 ```
 
-Write down the snapshot ID it restored (`restic snapshots --latest 1`).
+Always give the ID, never `latest`, so the snapshot you checked in §2.5 is
+the one you restore.
 
 **Check**
 
@@ -770,14 +760,11 @@ sudo systemctl stop syncthing@ejs
 
 Leave traefik up for now. It only serves the old machine until DNS moves.
 
-Write down the final snapshot ID:
+Check the final snapshot and write down its ID:
 
 ```sh
-source ~/services/restic/restic-env
-sudo -E restic --cache-dir /root/.cache/restic snapshots --latest 1
+,verify-backup         # "snapshot under test: <ID>" ... "ALL 29 CHECKS PASSED"
 ```
-
-Re-run the checks in §2.5 against this snapshot.
 
 ---
 
