@@ -21,6 +21,7 @@ uses their commands and links to them for the details:
 | `coreban-vault.md` | The vault worker. **Its rule for agents applies here too:** never read or list files under `~/vault` beyond `~/vault/core` |
 
 - [For agents running this procedure](#for-agents-running-this-procedure)
+- [Drill or move? Pick one first](#drill-or-move-pick-one-first)
 - [The pass bar: what must come back](#the-pass-bar-what-must-come-back)
 - [0. What runs today](#0-what-runs-today)
 - [1. Rules](#1-rules)
@@ -117,6 +118,11 @@ check yourself.
 
 ### C. Step map
 
+In a **drill**, apply the changes in [Drill or move](#drill-or-move-pick-one-first):
+D0 to D5 replace or skip the steps the table there names. D1 needs no
+APPROVE (nothing stops). D5, the teardown, is **HUMAN**: the person runs
+the script.
+
 | Step | Machine | Who | Done when |
 |---|---|---|---|
 | Preflight (D) | homelab | Agent | Inventory matches §0, or the human has approved the differences |
@@ -211,6 +217,159 @@ Tell the human in plain words:
 After a full run, fill in the [run log](#run-log) and list every place where
 the doc didn't match reality, so the human can fix the doc before the next
 run.
+
+---
+
+## Drill or move? Pick one first
+
+This document supports two runs. Decide before Phase 1, and write the choice
+in the state file.
+
+| | **Restore drill** | **Move** |
+|---|---|---|
+| Goal | Prove that the restore works, then delete the copy | Make the target the new home of the services |
+| `homelab` | Keeps running the whole time. **Never stopped or changed**, so there's nothing to restore back afterwards | Frozen in Phase 3, kept as the rollback, retired in §11 |
+| DNS | Unchanged. You reach the target through `/etc/hosts` on the laptop (D3) | Switched in §8 |
+| Downtime | None | Phase 3 to §8 |
+| Ends with | `scripts/,teardown-restore-drill` on the target (D5) | §11 |
+
+### Restore drill: the differences
+
+Follow the phases as written, with these changes:
+
+| Step | In a drill |
+|---|---|
+| 3.1 | Also run **D0** before Phase 2 |
+| 5 (freeze) | **Don't stop anything.** Run **D1** instead |
+| 6 | Unchanged: the final pass uses D1's snapshot |
+| 7.6 step 4 | Don't run `make stack-up`. Run **D2** instead (Core without coreban) |
+| 7.7 Syncthing | **Skip.** Never start Syncthing on the target in a drill |
+| 8 (DNS) | **Skip.** Use **D3** to reach the target |
+| 9 | Run the checks listed in **D4** |
+| 10, 11 | Don't apply. Finish with **D5** |
+
+Why coreban stays off: its attachment cleaner and upload sweeper **delete
+objects in the R2 bucket that `homelab` also uses**. The target's database
+is a snapshot, so it can think a file is an abandoned upload when the live
+Core has since attached it to a note. Deleting it would break the live
+note. The vault worker also uploads to that bucket, and coreban sends
+reminders through ntfy, which would reach your phone twice. Its data is
+still verified: `coredb-restore.sh` checks every table in every schema,
+coreban's included. Everything else is safe to run in parallel. Checked on
+2026-12-12: Gitea has no push mirrors and no webhooks, corefinance only reads
+exchange rates from outside, and the other services touch nothing outside
+their own machine.
+
+#### D0. Record what the restore will create (target, Phase 1)
+
+The teardown script deletes only paths the restore created. Record them
+before Phase 2:
+
+```sh
+mkdir -p ~/restore-run && : > ~/restore-run/created-paths
+for p in /home/ejs/personal/coregateway /home/ejs/vault /home/ejs/.password-store /home/ejs/dlsu; do
+  if [ -e "$p" ]; then echo "EXISTS: $p"; else echo "$p" >> ~/restore-run/created-paths; fi
+done
+cat ~/restore-run/created-paths
+#   expected: all 4 paths, and no "EXISTS" line
+```
+
+An `EXISTS` line means the target already has your data at that path. Stop:
+the restore would overwrite it. Move it away first, or use another machine.
+
+#### D1. A fresh snapshot without a freeze (homelab)
+
+Nothing is stopped. Don't use the services yourself (no uploads, no Core
+edits, no pushes) from step 1 until step 4 finishes, about 30 minutes, so
+the baselines and the snapshot agree.
+
+1. Immich: **Create Database Dump** and record the baseline, as in §5.1
+   steps 1–3. **Skip step 4**: don't run `docker compose down`.
+2. Core: **Back up now** in the admin **Backups** page (nothing stopped),
+   then check for the new file and save the baseline with the
+   `\gexec` query from §5.2. **Skip both `docker compose stop` and
+   `docker compose down`.**
+3. Copy `/tmp/coredb-baseline.txt` to the target's `~/restore-run/` for
+   §9 check 9.
+4. `,backup-homelab`, then note the snapshot ID
+   (`sudo -E restic --cache-dir /root/.cache/restic snapshots --latest 1`).
+   That's the snapshot for Phase 4.
+
+#### D2. Start Core without coreban (target, instead of 7.6 step 4)
+
+```sh
+cd ~/personal/coregateway
+TAILSCALE_IP=$(tailscale ip -4 | head -1) docker compose up -d --build \
+  postgres coregateway-api corefinance-api corefinance-cron-worker coredraw-api web
+docker compose ps --format '{{.Service}} {{.Status}}'
+#   6 services up; coreban-api and coreban-vault-worker are NOT listed
+```
+
+In Core, the Feed and Settings → Vault show errors on the target. That's
+expected. Never start `coreban-api` or `coreban-vault-worker` in a drill: no
+`make stack-up`, no plain `docker compose up -d`.
+
+#### D3. Reach the target without touching DNS (laptop)
+
+Send the real names to the target from your laptop only, with a marker so
+they're easy to remove:
+
+```sh
+echo "<TARGET_TS_IP> immich.local.ejsadiarin.com gitea.local.ejsadiarin.com ntfy.local.ejsadiarin.com glance.local.ejsadiarin.com core.local.ejsadiarin.com bentopdf.local.ejsadiarin.com traefik-dashboard.local.ejsadiarin.com # restore-drill" \
+  | sudo tee -a /etc/hosts
+```
+
+While that line exists, **that laptop's browser and git use the target, not
+homelab.** Anything you change there is deleted at teardown, so test with
+throwaway actions only. Your phone apps keep using homelab: leave them alone.
+
+Remove it as soon as testing is done:
+
+```sh
+sudo sed -i '/# restore-drill$/d' /etc/hosts          # Linux
+sudo sed -i '' '/# restore-drill$/d' /etc/hosts       # macOS
+grep -c restore-drill /etc/hosts                      # 0
+```
+
+#### D4. Which checks apply in a drill
+
+From §9: run checks **1, 3–9, 13, 14**. Changes:
+- **10:** finance and draw only. The Feed needs coreban.
+- **13:** the clone and push go to the target's Gitea through D3's hosts
+  line. If SSH doesn't warn about a changed host key, §2.3 worked. Push a
+  test branch only.
+- **Skip 11, 12, 15, 16, 17.** They need coreban, change data that teardown
+  deletes anyway, need the phone, or would make a backup from the target.
+
+Add one check on homelab: `docker ps` there still shows all 18 containers
+running, and your phone apps still work. The drill must not have touched
+them.
+
+#### D5. Tear down (target)
+
+1. Remove the laptop's `/etc/hosts` lines (D3).
+2. Fill in the [run log](#run-log) row and the doc drift from
+   `~/restore-run/state.md`. Commit it to `RESTORE.md` on homelab.
+3. Quit Claude Code on the target: its working folder is about to be deleted.
+4. On the target, from your home folder:
+
+   ```sh
+   cd ~ && bash ~/services/scripts/,teardown-restore-drill
+   ```
+
+   It refuses to run on homelab, or on any machine that
+   `homelab.local.ejsadiarin.com` points at. It prints its plan and asks you
+   to type the hostname. Then it:
+   - removes every stack with its containers, volumes, images and the
+     `proxy` network;
+   - deletes `~/services` and the paths in `~/restore-run/created-paths`;
+   - shreds `/etc/restic` and clears the restic caches;
+   - removes the `coredb` line from `/etc/hosts`;
+   - re-clones `~/services` clean, ready for the k3s setup.
+
+   It keeps `~/restore-run`.
+
+Nothing needs doing on homelab afterwards: it was never stopped.
 
 ---
 

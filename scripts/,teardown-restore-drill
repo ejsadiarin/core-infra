@@ -1,0 +1,160 @@
+#!/usr/bin/env bash
+# ,teardown-restore-drill: undo a restore drill on the TARGET machine
+# (RESTORE.md, "Restore drill"). Never run it on homelab.
+#
+# What it removes:
+#   1. Every compose stack the drill started, with its containers, volumes and
+#      images, plus the `proxy` network.
+#   2. Every path the restore created: ~/services (re-cloned clean from GitHub
+#      at the end), plus each path listed in ~/restore-run/created-paths
+#      (written in Phase 1 for paths that did NOT exist before the restore).
+#   3. /etc/restic (the credentials), both restic caches, and the
+#      `127.0.0.1 coredb` line in /etc/hosts.
+#
+# What it keeps: ~/restore-run (state.md and the drill's notes), Docker,
+# restic, Tailscale and every installed package.
+#
+# Safety: refuses to run on homelab, or on a machine that the DNS name
+# homelab.local.ejsadiarin.com points at (that machine is live). It shows the
+# plan, and nothing happens until you type this machine's hostname.
+#
+# Usage: quit Claude Code first (its working folder is about to be deleted),
+# then from your home folder:
+#   bash ~/services/scripts/,teardown-restore-drill
+#
+# The whole script is inside { ... }, so bash reads all of it before running
+# anything. That matters because it deletes the folder it lives in.
+{
+set -euo pipefail
+
+H=/home/ejs
+REPO_URL=https://github.com/ejsadiarin/core-infra.git
+CREATED="$H/restore-run/created-paths"
+
+say()  { printf '\n== %s\n' "$*"; }
+die()  { printf '\nSTOP: %s\n' "$*" >&2; exit 1; }
+
+# --- guards ----------------------------------------------------------------
+host=$(hostname)
+[ "$host" != homelab ] || die "this is homelab. The drill's teardown runs on the target only."
+[ "$(id -un)" = ejs ] || die "run it as ejs (it uses sudo where needed), not as $(id -un)."
+
+if command -v tailscale >/dev/null && command -v dig >/dev/null; then
+  me=$(tailscale ip -4 2>/dev/null | head -1 || true)
+  live=$(dig +short homelab.local.ejsadiarin.com @1.1.1.1 2>/dev/null | tail -1 || true)
+  if [ -n "$me" ] && [ "$me" = "$live" ]; then
+    die "homelab.local.ejsadiarin.com points at THIS machine ($me). It is live, not a drill. Point the DNS back first (RESTORE.md §10)."
+  fi
+else
+  echo "note: tailscale or dig missing; skipping the live-DNS check."
+fi
+
+case "$PWD/" in "$H/services/"*|"$H/personal/coregateway/"*)
+  die "you're inside a folder this deletes ($PWD). cd ~ first." ;;
+esac
+
+# Paths the restore created besides ~/services. Only these are deleted.
+paths=()
+if [ -f "$CREATED" ]; then
+  while IFS= read -r p; do
+    case "$p" in
+      "$H/personal/coregateway"|"$H/vault"|"$H/.password-store"|"$H/dlsu") paths+=("$p") ;;
+      "") ;;
+      *) die "unexpected path in $CREATED: '$p'. Only the four restored paths are allowed." ;;
+    esac
+  done < "$CREATED"
+else
+  echo "note: $CREATED is missing, so ~/personal/coregateway, ~/vault,"
+  echo "      ~/.password-store and ~/dlsu will NOT be deleted. Delete them by hand"
+  echo "      only if you're sure they didn't exist on this machine before the drill."
+fi
+
+# Stack dirs: down in reverse start order.
+stacks=(
+  "coregateway|$H/personal/coregateway"
+  "immich|$H/services/immich"
+  "gitea|$H/services/gitea"
+  "bentopdf|$H/services/bentopdf"
+  "glance|$H/services/glance"
+  "ntfy|$H/services/ntfy"
+  "traefik|$H/services/traefik"
+)
+
+# --- plan ------------------------------------------------------------------
+say "Teardown plan for $host"
+echo "Docker: compose down --volumes --rmi all for:"
+for s in "${stacks[@]}"; do echo "  - ${s%%|*}"; done
+echo "  then: remove the 'proxy' network and any leftover 'coredb-init' container"
+echo "Delete (sudo rm -rf):"
+echo "  - $H/services  (re-cloned clean from $REPO_URL afterwards)"
+for p in "${paths[@]}"; do echo "  - $p"; done
+echo "  - /etc/restic (credentials), /root/.cache/restic, $H/.cache/restic"
+echo "Edit: remove the '127.0.0.1 coredb' line from /etc/hosts"
+echo "Keep: $H/restore-run, packages, Docker, Tailscale"
+echo
+echo "This deletes the drill copy of your photos, databases, vault and secrets on $host."
+echo "homelab is not touched."
+read -r -p "Type this machine's hostname ($host) to proceed: " answer
+[ "$answer" = "$host" ] || die "no match; nothing was changed."
+
+sudo -v   # ask for the sudo password once, up front
+
+# --- 1. docker ---------------------------------------------------------------
+say "1/4 Stopping and removing the stacks"
+docker rm -f coredb-init >/dev/null 2>&1 || true
+for s in "${stacks[@]}"; do
+  name=${s%%|*} dir=${s#*|}
+  echo "-- $name"
+  if [ -d "$dir" ] && (cd "$dir" && docker compose config -q >/dev/null 2>&1); then
+    (cd "$dir" && docker compose down --volumes --rmi all --remove-orphans) || true
+  else
+    # No usable compose file: remove by project label instead.
+    ids=$(docker ps -aq --filter "label=com.docker.compose.project=$name")
+    [ -z "$ids" ] || docker rm -f -v $ids >/dev/null
+    vols=$(docker volume ls -q --filter "label=com.docker.compose.project=$name")
+    [ -z "$vols" ] || docker volume rm $vols >/dev/null
+  fi
+done
+# Built images, in case `--rmi all` could not run for coregateway
+imgs=$(docker images --format '{{.Repository}}:{{.Tag}}' | grep '^coregateway-' || true)
+[ -z "$imgs" ] || docker rmi $imgs >/dev/null || true
+docker network rm proxy >/dev/null 2>&1 || true
+
+left=$(docker ps -a --format '{{.Names}}' | grep -E '^(traefik|ntfy|glance|bentopdf|gitea-server|gitea-db|immich_|coregateway-|coredb-init)' || true)
+[ -z "$left" ] || die "containers still present: $left. Remove them, then re-run."
+
+# --- 2. files ----------------------------------------------------------------
+say "2/4 Deleting restored files"
+sudo rm -rf --one-file-system "$H/services"
+for p in "${paths[@]}"; do sudo rm -rf --one-file-system "$p"; done
+rmdir "$H/personal" 2>/dev/null || true      # only if now empty
+
+# --- 3. credentials, caches, hosts -------------------------------------------
+say "3/4 Removing restic credentials and caches"
+if [ -d /etc/restic ]; then
+  sudo find /etc/restic -type f -exec shred -u {} +
+  sudo rmdir /etc/restic
+fi
+sudo rm -rf /root/.cache/restic "$H/.cache/restic"
+sudo sed -i '/^127\.0\.0\.1[[:space:]]\+coredb$/d' /etc/hosts
+
+# --- 4. fresh clone ----------------------------------------------------------
+say "4/4 Re-cloning ~/services (clean, no secrets or data)"
+if git clone -q "$REPO_URL" "$H/services"; then
+  echo "cloned: $(git -C "$H/services" log --oneline -1)"
+else
+  echo "clone failed; run later: git clone $REPO_URL $H/services"
+fi
+
+# --- report -------------------------------------------------------------------
+say "Done. Left on $host:"
+for p in "$H/personal/coregateway" "$H/vault" "$H/.password-store" "$H/dlsu" /etc/restic; do
+  [ -e "$p" ] && echo "  still exists: $p" || true
+done
+docker ps -a --format '  container: {{.Names}}' | head
+docker volume ls -q | sed 's/^/  volume: /' | head
+echo "  kept: $H/restore-run (copy the run-log row into RESTORE.md on homelab)"
+echo
+echo "Next: remove the '# restore-drill' lines from your laptop's /etc/hosts."
+exit 0
+}
