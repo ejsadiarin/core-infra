@@ -23,3 +23,5 @@ silverbullet/space
 adguardhome/config
 authentik/backups
 gitea/backups
+ntfy/etc/user.db
+coregateway/

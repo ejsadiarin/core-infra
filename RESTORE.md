@@ -75,7 +75,9 @@ Stopping is always safe before §8; guessing is not.
    a command's output ever shows a secret, stop and tell the human.
 4. **Respect the vault rule.** Under `~/vault`, list or read nothing except
    `~/vault/core`. Restoring and verifying it with restic is fine, because
-   restic doesn't show file contents.
+   restic doesn't show file contents. One exception: the preflight (D) greps
+   the path definitions in `~/vault/wizardry/scripts-magic-spells/,backup-homelab`,
+   and §7.6 checks with `ls -d` that the three mounted vault folders exist.
 5. **Never ask for a password in chat, and never type one.** For `sudo`, see B.
 6. **One machine writes at a time (§1).** Never start a container on the
    target before the human has confirmed that Phase 3 (the freeze) is
@@ -158,7 +160,13 @@ the human before continuing:
 docker compose ls --format json | python3 -c 'import json,sys;[print(p["Name"],p["Status"]) for p in json.load(sys.stdin)]'
 #   expect: bentopdf, coregateway (8), gitea (2), glance, immich (4), ntfy, traefik
 grep -A20 '^TARGETS=(' ~/vault/wizardry/scripts-magic-spells/,backup-homelab | grep -v '^ *#' | sed '/^)/q'
-#   expect the paths in §3.4's include list
+#   expect 12 variables ("$TRAEFIK", "$GITEA", … "$COREGATEWAY_SRC")
+grep -oE '^[A-Za-z_]+="?(\$\{?[A-Za-z_]+\}?/|\$HOME|~|/)[^" ]*' ~/vault/wizardry/scripts-magic-spells/,backup-homelab
+#   path definitions only (never values that aren't paths): each TARGETS
+#   variable must be one of the 12 paths in §3.4's include list
+#   (SERVICES_DIR="$HOME/services"; unused ones such as AUTHENTIK are fine)
+git -C ~/services log --oneline -1               # the clone on the target must match
+git -C ~/personal/coregateway log --oneline -1   # write it down for §7.6
 restic version                    # ≥ 0.17
 df -h /home | tail -1
 ```
@@ -290,7 +298,12 @@ the baselines and the snapshot agree.
    `\gexec` query from §5.2. **Skip both `docker compose stop` and
    `docker compose down`.**
 3. Copy `/tmp/coredb-baseline.txt` to the target's `~/restore-run/` for
-   §9 check 9.
+   §9 check 9. There is no SSH between the servers, and Taildrop refuses
+   ("peer is owned by a different user"). It's small and holds no secrets
+   (table names and counts), so print it with `cat` on homelab and have the
+   agent write it on the target, or paste it into an editor there. A paste
+   into `cat >` in a terminal joined and padded lines in 2026-12. Either way,
+   `sha256sum` on both machines must match.
 4. `,backup-homelab`, then `,verify-backup`. Its `snapshot under test`
    ID is the snapshot for Phase 4. It must end with `ALL … CHECKS PASSED`.
 
@@ -322,6 +335,15 @@ While that line exists, **that laptop's browser and git use the target, not
 homelab.** Anything you change there is deleted at teardown, so test with
 throwaway actions only. Your phone apps keep using homelab: leave them alone.
 
+Use a private window. The Core web app keeps a local copy of your notes per
+site name, so with this line it tries to sync them to the target
+(`POST /api/coreban/notes/sync`, which fails there because coreban is off).
+**Don't edit notes or Kanban cards while the line exists**: a queued edit
+could sync to homelab after you remove it.
+
+Check it with `getent hosts immich.local.ejsadiarin.com` (it must print
+`<TARGET_TS_IP>`). `dig` and `nslookup` ignore `/etc/hosts`.
+
 Remove it as soon as testing is done:
 
 ```sh
@@ -333,7 +355,13 @@ grep -c restore-drill /etc/hosts                      # 0
 #### D4. Which checks apply in a drill
 
 From §9: run checks **1, 3–9, 13, 14**. Changes:
-- **10:** finance and draw only. The Feed needs coreban.
+- **1:** expect **16** containers, not 18: `coreban-api` and
+  `coreban-vault-worker` never start in a drill.
+- **3:** on the target, the real name resolves to homelab. Add
+  `--resolve immich.local.ejsadiarin.com:443:127.0.0.1`, or run it from the
+  laptop with D3's line.
+- **10:** finance and draw only. The Feed, the Kanban and Settings → Vault
+  need coreban: their `/api/coreban/*` calls return 502, as expected.
 - **13:** the clone and push go to the target's Gitea through D3's hosts
   line. If SSH doesn't warn about a changed host key, §2.3 worked. Push a
   test branch only.
@@ -578,12 +606,22 @@ Below, `<target>` is the new machine.
 | **About 260 GB free** under `/home` (immich 209 G, vault 6.4 G, gitea dumps up to 11 G plus 4 G unzipped, coregateway 1 G with `node_modules` rebuilt, image layers ~15 G) | `df -h /home` |
 | `/home/ejs/services` and `/home/ejs/personal/coregateway` don't exist yet. §3.3 creates `~/services` with `git clone` | `ls` fails on both |
 | Ports free: 80, 443, 222, 2221 and loopback 3000, 5433, 6969, 6971, 6972, 8080 | `sudo ss -ltnp \| grep -E ':(80\|443\|222\|2221\|3000\|5433\|6969\|6971\|6972\|8080)\b'` prints nothing |
-| Time zone `Asia/Manila`, and `/etc/timezone` exists | `sudo timedatectl set-timezone Asia/Manila; cat /etc/timezone` |
+| Time zone `Asia/Manila`, and `/etc/timezone` exists as a file | `sudo timedatectl set-timezone Asia/Manila; [ -f /etc/timezone ] \|\| echo Asia/Manila \| sudo tee /etc/timezone; cat /etc/timezone`. Ubuntu 26.04 no longer creates `/etc/timezone`, and gitea and glance bind-mount it: if it's missing, Docker creates a root-owned folder there |
 | Docker ≥ 29 with the Compose plugin ≥ 2.40 | `docker version -f '{{.Server.Version}}'; docker compose version` |
-| restic ≥ 0.17.3 | `restic version` (Debian 12 ships 0.14: install the release build, see `immich-restore-drill.md` §5) |
+| restic ≥ 0.17.3 | `restic version`. Ubuntu 26.04: `sudo apt install restic` (0.18.1). Debian 12 ships 0.14: install the release build (below). The runbooks in `~/personal/coregateway` only arrive in Phase 2, so don't rely on them here |
 | Tailscale joined to the tailnet | `tailscale ip -4`. Write the address down as `<TARGET_TS_IP>` |
 | `unzip`, `git`, `make`, `tmux` | `sudo apt install -y unzip git make tmux bzip2` |
 | `ejs` in the `docker` group | `id -nG ejs \| grep -w docker` |
+
+restic release build (Debian 12, or any distribution whose package is older
+than 0.17):
+
+```sh
+curl -fsSLO https://github.com/restic/restic/releases/download/v0.17.3/restic_0.17.3_linux_amd64.bz2
+bunzip2 restic_0.17.3_linux_amd64.bz2
+sudo install -m 755 restic_0.17.3_linux_amd64 /usr/local/bin/restic && rm restic_0.17.3_linux_amd64
+restic version                                  # restic 0.17.3
+```
 
 ### 3.2 restic credentials on the target
 
@@ -621,7 +659,9 @@ The backup holds only the service folders the script lists (§2.1), not
 `scripts/`, `master_env.md.gpg`, the stacks that aren't running) lives in
 git. Clone it first, then let restic add the secrets and data on top. The
 repo's `.gitignore` already covers `.env`, `acme.json`, the Immich library,
-the Gitea data and `restic/`.
+the Gitea data, `restic/`, `ntfy/etc/user.db` and `coregateway/` (the last
+two added 2026-12-13: before that they showed as untracked, one `git add -A`
+away from the public repo).
 
 ```sh
 [ "$(hostname)" != homelab ] || { echo "STOP: this is homelab"; exit 1; }
@@ -740,7 +780,7 @@ docker compose exec -T postgres psql -p 5433 -U neondb_owner -d coredb -At > /tm
 select format('select %L, count(*) from %I.%I', schemaname||'.'||tablename, schemaname, tablename)
 from pg_tables where schemaname like 'core%' order by 1 \gexec
 SQL
-wc -l /tmp/coredb-baseline.txt          # one line per table (29 on 2026-11-30)
+wc -l /tmp/coredb-baseline.txt          # one line per table (41 on 2026-12-13)
 docker compose down
 ```
 
@@ -883,21 +923,24 @@ ls gitea-db 2>&1 | grep -c 'No such'             # 1: excluded, as expected
 ls data                                          # only "ssh" (host keys, §2.3); git/ and gitea/ come from the dump
 
 Z=$(ls -t backups/gitea-dump-*.zip | head -1); echo "$Z"
-W=$(mktemp -d /tmp/gitea-restore.XXXX)
+W=$(mktemp -d /var/tmp/gitea-restore.XXXX)      # on disk: /tmp may be a RAM tmpfs (7.5G on Ubuntu 26.04), the dump unpacks to ~3.7 GB
 unzip -q "$Z" -d "$W"
-ls "$W"                                         # app.ini  data  gitea-db.sql  log  repos  (maybe custom)
+ls "$W"                                         # app.ini  data  gitea-db.sql  repos  (maybe log, custom)
 
-# 1. Database
+# 1. Database. Read the user and database name inside the container:
+#    gitea/.env is written "KEY =value", which Compose accepts but `. ./.env` doesn't.
 docker compose up -d db
 until docker exec gitea-db pg_isready -q; do sleep 2; done; sleep 3
-set -a; . ./.env; set +a                         # POSTGRES_USER / POSTGRES_DB, nothing printed
-docker exec -i gitea-db psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" \
-  -v ON_ERROR_STOP=1 --single-transaction -q < "$W/gitea-db.sql" > /tmp/gitea-restore.log 2>&1
-echo "psql exit=$?"                              # 0
-unset POSTGRES_PASSWORD
+docker exec -i gitea-db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1 --single-transaction -q' \
+  < "$W/gitea-db.sql" > /tmp/gitea-restore.log 2>&1
+echo "psql exit=$?"                              # 0 (the log only holds setval output)
 
-# 2. Files (paths for the Docker image: APP_DATA_PATH=/data/gitea, repos in /data/git/repositories)
-sudo mkdir -p data/gitea/conf data/git/repositories
+# 2. Files (paths for the Docker image: APP_DATA_PATH=/data/gitea, repos in /data/git/repositories).
+#    Create log/ and .ssh/ now: on first start the image creates them as root
+#    and skips its own chown, because data/gitea and data/git are already owned
+#    by 1000. Then doctor check fails on both.
+sudo mkdir -p data/gitea/conf data/gitea/log data/git/repositories data/git/.ssh
+sudo chmod 700 data/git/.ssh
 sudo cp -a "$W/data/."  data/gitea/
 sudo cp -a "$W/repos/." data/git/repositories/
 [ -d "$W/custom" ] && sudo cp -a "$W/custom/." data/gitea/
@@ -906,13 +949,18 @@ sudo chown -R 1000:1000 data/gitea data/git
 sudo rm -rf "$W"
 
 # 3. Start, then fix the hooks (required after a restore: they hold absolute paths)
+#    and rebuild authorized_keys (needed for SSH push)
 docker compose up -d server
 docker exec -u git gitea-server gitea -c /data/gitea/conf/app.ini admin regenerate hooks
+docker exec -u git gitea-server gitea -c /data/gitea/conf/app.ini admin regenerate keys
 docker exec -u git gitea-server gitea -c /data/gitea/conf/app.ini doctor check
 ```
 
-`doctor check` must end without `[E]` lines. This follows Gitea's documented
-restore for Docker (docs.gitea.com → Backup and Restore).
+`doctor check` must end without `[E]` lines. If it reports
+`/data/gitea/log … not writable` or `authorized_keys: permission denied`,
+`sudo chown 1000:1000 data/gitea/log data/git/.ssh` and run it again.
+This follows Gitea's documented restore for Docker (docs.gitea.com →
+Backup and Restore).
 
 ### 7.5 Immich: load the dump, then start
 
@@ -959,7 +1007,7 @@ working tree from `homelab`, including the submodules.
 ```sh
 cd ~/personal/coregateway
 [ "$(hostname)" != homelab ] || exit 1
-git log --oneline -1                      # same commit as homelab (c721be5 on 2026-12-12)
+git log --oneline -1                      # same commit as homelab at the snapshot (preflight D; 42f8fa5 on 2026-12-13)
 git submodule status                      # no leading '-' or '+'
 ls ~/services/coregateway/pgdata 2>&1 | grep -c 'No such'       # 1
 sudo ls -lt ~/services/coregateway/backups | head -3            # the 5.2 manual dump is newest
@@ -1153,19 +1201,19 @@ to. The token keeps working as long as it still has **Zone → DNS → Edit** on
 
 | # | Check | Command / action | Pass |
 |---|---|---|---|
-| 1 | Containers | `docker ps --format '{{.Names}}\t{{.Status}}' \| sort` | The same 18 names as §0, none restarting |
+| 1 | Containers | `docker ps --format '{{.Names}}\t{{.Status}}' \| sort` | The same 18 names as §0, none restarting (16 in a drill: D4) |
 | 3 | TLS | `curl -sS -o /dev/null -w '%{http_code} %{ssl_verify_result}\n' https://immich.local.ejsadiarin.com` | `200 0` |
 | 4 | Traefik routes | Open each one: `immich`, `gitea`, `ntfy`, `glance`, `core`, `bentopdf`, `traefik-dashboard` `.local.ejsadiarin.com` | Each loads, with no certificate warning |
 | 5 | Immich rows | The SQL from §5.1 step 3 | Equal to the baseline |
 | 6 | Immich originals | `immich-restore-drill.md` §9.2 (SHA-1 of every original) | `exit=0`, no output |
 | 7 | Immich generated files | `immich-restore-drill.md` §9.3 | 0 missing |
-| 8 | Immich app | Log in, open the oldest photo, play a video, open an album, search "beach" | All work |
+| 8 | Immich app | Log in, open the oldest photo, play a video, open an album, search a known file name. Smart (context) search is disabled in Immich's settings, so "beach" finds nothing. Server Stats shows photos + videos without the trashed and hidden live-photo assets (52,222 of 52,369 rows on 2026-12-13) | All work |
 | 9 | coredb | `coredb-restore.sh` output in §7.6 step 3, then the baseline query from §5.2 compared with `diff` against `/tmp/coredb-baseline.txt` copied from `homelab` | "restored and verified"; no differences except gateway session/`last_used_at` tables |
 | 10 | Core app | Log in at `https://core.local.ejsadiarin.com`, open finance, draw, the feed, an attachment image | All load; attachments come from R2 |
 | 11 | Core vault | Settings → Vault | No "The vault worker isn't running" and no problems listed |
 | 12 | Core backups | Admin **Backups** → **Back up now** | A new `coredb-manual-*-pg18.dump` appears |
 | 13 | Gitea | Log in; browse a repo; `git clone ssh://git@gitea.local.ejsadiarin.com:2221/ejs/homelab.git /tmp/t && rm -rf /tmp/t`; push a test branch and delete it | Clone and push work (the push proves the regenerated hooks) |
-| 14 | ntfy | `curl -s https://ntfy.local.ejsadiarin.com/v1/health` | `{"healthy":true}` |
+| 14 | ntfy | `curl -s https://ntfy.local.ejsadiarin.com/v1/health` | `{"healthy":true,…}` (newer ntfy adds `"role":"active"`) |
 | 15 | ntfy auth | Your phone app still receives a test message sent with your token | Received (proves `user.db` came back) |
 | 16 | Phone apps | Immich app: let it run a backup | Uploads anything taken during the downtime |
 | 17 | Backup from the new host | `,backup-homelab --dry-run` | Finds `restic-env`, ends in a dry-run success |
@@ -1245,4 +1293,5 @@ Add a row each time this runs, drill or real.
 
 | Date | Source → target | Final snapshot | Phase 2 time | Phase 4 time | Downtime | Result | Notes / doc fixes |
 |---|---|---|---|---|---|---|---|
+| 2026-12-13 | homelab → sirius (drill; Ubuntu 26.04.1) | 32453227 (first pass eb9eddf5) | 3h42m (222.2 GiB) | 4m15s (3.58 GiB), identity check 17 min | none (drill) | PASS | Identity check 0 files differ; Immich rows = baseline, SHA-1 of all 52,369 originals OK, 115,165 generated files present; coredb 41/41 tables = baseline; Gitea doctor clean, SSH clone + push without host-key warning; 7 routes tls=0; homelab untouched (18 up). coreban not run (drill). Fixed in this doc afterwards: preflight path grep, restic install, /etc/timezone, baseline copy method, Gitea (/var/tmp, `.env` format, log/.ssh owners, `regenerate keys`), D3/D4 notes, checks 1/8/14, .gitignore |
 | | homelab → | | | | | | |
