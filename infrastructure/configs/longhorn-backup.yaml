@@ -1,0 +1,26 @@
+apiVersion: longhorn.io/v1beta2
+kind: RecurringJob
+metadata:
+  name: nightly-b2
+  namespace: longhorn-system
+spec:
+  task: backup
+  cron: "30 2 * * *"
+  retain: 14
+  concurrency: 1
+  groups: [default]          # "default" applies to every volume with no explicit job
+---
+# The records a restore needs to bring those volumes back with their claims
+# (homelab-backup-restore.md section 4.7): PVs, PVCs, volumes, recurring jobs.
+apiVersion: longhorn.io/v1beta2
+kind: RecurringJob
+metadata:
+  name: nightly-system
+  namespace: longhorn-system
+spec:
+  task: system-backup
+  cron: "15 3 * * *"         # after nightly-b2, so each volume's latest backup is fresh
+  retain: 7
+  concurrency: 1
+  parameters:
+    volume-backup-policy: if-not-present

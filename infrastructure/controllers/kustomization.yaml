@@ -8,3 +8,5 @@ resources:
   - cnpg
   - cnpg-barman
   - prometheus-crds
+  - local-path
+  - longhorn

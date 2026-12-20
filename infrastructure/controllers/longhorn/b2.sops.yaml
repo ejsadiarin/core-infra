@@ -1,0 +1,33 @@
+apiVersion: v1
+kind: Secret
+metadata:
+    name: b2-longhorn
+    namespace: longhorn-system
+stringData:
+    AWS_ACCESS_KEY_ID: ENC[AES256_GCM,data:EWLWK/FqJ4tLS8V/CLbAKKZLRhti82b03w==,iv:8WP0qmoT7F36smDDAMX7HZWZfKFJfn3/xRQomunu+54=,tag:0CyrXs7I5KcsTQcYlSlbyQ==,type:str]
+    AWS_SECRET_ACCESS_KEY: ENC[AES256_GCM,data:zrurrdL/7P6Eukktq1botDOueiSdS14hZLSoHH10cg==,iv:ZQnsiGVbS/v5SpEQm+d7vyHy8yoS+Nm8088kkau5yo8=,tag:fgimzF0KnXosurYbLN+gLA==,type:str]
+    AWS_ENDPOINTS: ENC[AES256_GCM,data:mSUs7GoA65n/VGlajbItUEuqe25bX6CPb66RJyiIUV0mN/gzuYk=,iv:Q0tBWIIdOD3QK03Zp2E+57ndbrCbg9BA2tSLa5Si03g=,tag:VSmtopgDVMxvKj2PGKOKJQ==,type:str]
+sops:
+    age:
+        - enc: |
+            -----BEGIN AGE ENCRYPTED FILE-----
+            YWdlLWVuY3J5cHRpb24ub3JnL3YxCi0+IFgyNTUxOSBRMndyU2d4bzBJd0lPTU5s
+            bEJ0VzJDaGxrcEd1NlFDL2NBYUFkam1YVldzCldIMldGQlphd090RmVOK21ZZG5Y
+            SVJSQ00wWEtBaHgrcDhXazQ0cERtWGsKLS0tIEliQksxaUsvRVpjNURSTElEcFdO
+            UElVVUtNRHNUb1U3WS9wdEsraFdsNUUK3KrpNL+OTVoHjSEvo6sw1j3Ks0VjjgzY
+            1TckA6F9R3Lu1LBVVQEfno+Y8wCkM5R8algMhP/D8OwZ8bTypyTH9Q==
+            -----END AGE ENCRYPTED FILE-----
+          recipient: age1cmwn4exr702nt75klnl7el9ny833vz8j7aj3ecsu5tc4vhy8juzqjl84xy
+        - enc: |
+            -----BEGIN AGE ENCRYPTED FILE-----
+            YWdlLWVuY3J5cHRpb24ub3JnL3YxCi0+IFgyNTUxOSByRzBoYmhZdUJSS1FOR2sx
+            eWVTdFlKUis1dk54VHdXZnB3c3NyQjhxL0FFClVHVm55VUtyTWp1bjB0dEUyay9y
+            aENSZnYrdUdXb01PQ0RnZFQwNWVDencKLS0tIDlRenkzMFlOclRseGxPeWlIbFVG
+            WFFpditnREdMdTFTdE5JUnJ4YmlLSW8KAQn3dx3k+NLYHu3uv0ILfz71xlhmzAjI
+            eyEtlnYCo1AemllEwHSR9dso1truPIjBqbmUGo/AgYij6e3B9gbBtA==
+            -----END AGE ENCRYPTED FILE-----
+          recipient: age1y4xexseamm62wkck6zh8wu6075az97wylnh8s03ez0mcd0gkj3zs0dyvjz
+    encrypted_regex: ^(data|stringData)$
+    lastmodified: "2026-12-20T18:00:00Z"
+    mac: ENC[AES256_GCM,data:pHtKORUM9dMRCA4JaV/HAW4Nw9QEuOsdjw1XsBRTI8RaS24yW6mHjKFg6vH5j+yCNDkSEXSJFSPggFXE2FjJf7VsdEBdeWbZKCcTFk4+KPrTT7P4iOJsF0XqO+F6SCPEWbrjZhOHKLg/G4r5h9RLEoGlt166ku1px845Gq8S7y8=,iv:sr8a+Wu5zjL1I4KGz6bx4dl2WQYS1GVUS3JgkPmKrIQ=,tag:ga4bvao7J2rBnahQEuqBtA==,type:str]
+    version: 3.13.3
