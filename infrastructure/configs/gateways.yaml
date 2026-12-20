@@ -1,0 +1,68 @@
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: internal
+  namespace: gateway
+spec:
+  gatewayClassName: cilium
+  infrastructure:
+    annotations:                               # copied onto the Gateway's Service
+      # Fixed: *.lab and the nodes' tailnet routes point here (section 13).
+      io.cilium/lb-ipam-ips: "172.31.255.1"
+      # This address only. Without it Cilium also opens a NodePort on every
+      # node's LAN address, a way into *.lab that skips the tailnet.
+      service.cilium.io/type: LoadBalancer
+  listeners:
+    - name: http
+      protocol: HTTP
+      port: 80
+      allowedRoutes:
+        namespaces: {from: Same}               # only the redirect below
+    - name: https
+      protocol: HTTPS
+      port: 443
+      hostname: "*.lab.ejsadiarin.com"
+      tls:
+        mode: Terminate
+        certificateRefs: [{name: lab-wildcard-tls}]
+      allowedRoutes:
+        namespaces: {from: All}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: https-redirect
+  namespace: gateway
+spec:
+  parentRefs: [{name: internal, sectionName: http}]
+  rules:
+    - filters:
+        - type: RequestRedirect
+          requestRedirect: {scheme: https, statusCode: 301}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: public
+  namespace: gateway
+spec:
+  gatewayClassName: cilium
+  # Reachable only from inside the cluster, which in practice means the
+  # cloudflared pods. Never advertised to the tailnet.
+  infrastructure:
+    annotations:
+      io.cilium/lb-ipam-ips: "172.31.255.3"    # cloudflared's target (section 14.3)
+      # No NodePort: a LAN device could otherwise skip Cloudflare's
+      # rate limits (section 14.6).
+      service.cilium.io/type: LoadBalancer
+  listeners:
+    - name: http
+      protocol: HTTP
+      port: 80
+      hostname: "*.ejsadiarin.com"
+      allowedRoutes:
+        namespaces:
+          from: Selector
+          selector:
+            matchLabels:
+              lab.ejsadiarin.com/public: "true"

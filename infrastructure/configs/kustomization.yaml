@@ -6,3 +6,5 @@ resources:
   - cloudflare-token.sops.yaml
   - issuers.yaml
   - wildcard-cert.yaml
+  - gateways.yaml
+  - hubble-route.yaml
