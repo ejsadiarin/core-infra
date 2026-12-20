@@ -10,7 +10,7 @@ metadata:
   namespace: gateway
 spec:
   secretName: lab-wildcard-tls
-  issuerRef: {kind: ClusterIssuer, name: letsencrypt-staging}   # switch to prod once Ready
+  issuerRef: {kind: ClusterIssuer, name: letsencrypt-prod}
   dnsNames:
     - lab.ejsadiarin.com
     - "*.lab.ejsadiarin.com"
