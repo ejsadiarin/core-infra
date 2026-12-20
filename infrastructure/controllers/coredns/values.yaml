@@ -1,0 +1,47 @@
+replicaCount: 2
+# The label network policies select for DNS (deploy/cilium-networkpolicy.yaml).
+k8sAppLabelOverride: kube-dns
+service:
+  name: kube-dns
+  clusterIP: 10.43.0.10            # k3s's cluster-dns: every pod's resolv.conf points here
+priorityClassName: system-cluster-critical
+# A hard rule, not a topology spread: a spread balances only across nodes
+# that exist, so with sirius alone both replicas would land there and stay
+# there after homelab joins (nothing moves a running pod).
+affinity:
+  podAntiAffinity:
+    requiredDuringSchedulingIgnoredDuringExecution:
+      - topologyKey: kubernetes.io/hostname   # never both on one node
+        labelSelector:
+          matchLabels: {k8s-app: kube-dns}
+podDisruptionBudget:
+  maxUnavailable: 1                # a drain takes one at a time
+servers:
+  - zones:
+      - zone: .
+        use_tcp: true
+    port: 53
+    plugins:
+      - name: errors
+      - name: health
+        configBlock: |-
+          lameduck 10s
+      - name: ready
+      - name: kubernetes
+        parameters: cluster.local in-addr.arpa ip6.arpa
+        configBlock: |-
+          pods insecure
+          fallthrough in-addr.arpa ip6.arpa
+          ttl 30
+      - name: prometheus
+        parameters: 0.0.0.0:9153
+      # The chart default is /etc/resolv.conf, which on a host with Tailscale's
+      # MagicDNS can be Tailscale's resolver. Public resolvers keep pod DNS
+      # independent of Tailscale.
+      - name: forward
+        parameters: . 1.1.1.1 1.0.0.1
+      - name: cache
+        parameters: 30
+      - name: loop
+      - name: reload
+      - name: loadbalance

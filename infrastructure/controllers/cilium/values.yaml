@@ -1,0 +1,39 @@
+kubeProxyReplacement: true
+k8sServiceHost: k3s.lab.ejsadiarin.com   # the API address (section 2), never a node's
+k8sServicePort: 6443
+
+ipam:
+  operator:
+    clusterPoolIPv4PodCIDRList: ["10.42.0.0/16"]   # k3s default pod CIDR
+
+operator:
+  replicas: 1                     # raise to 2 when there are three nodes
+  prometheus:
+    enabled: true
+
+# tailscale0 too: tailnet devices reach the internal Gateway's address
+# through a node's Tailscale (section 13), and Cilium must handle what
+# arrives there.
+#
+# The wired cards are named differently on each node (eno1 on sirius, enp2s0
+# on homelab), and Cilium needs one list for all of them: "en+" matches
+# both. The first match wins, so "!enp1s0" keeps homelab's unused second
+# port out. A new node's wired card must match "en+" (section 20).
+devices: ["!enp1s0", "en+", tailscale0]
+# tailscale0's MTU is 1280. Without this, Cilium sizes every pod's network
+# for it (1230 with VXLAN), and cloudflared's QUIC connections fail.
+MTU: 1500
+
+gatewayAPI:
+  enabled: true
+
+hubble:
+  relay:
+    enabled: true
+  ui:
+    enabled: true
+  metrics:
+    enabled: [dns, drop, tcp, flow, icmp, http]
+
+prometheus:
+  enabled: true
