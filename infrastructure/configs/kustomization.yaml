@@ -3,3 +3,6 @@ kind: Kustomization
 resources:
   - cilium-lb.yaml
   - longhorn-backup.yaml
+  - cloudflare-token.sops.yaml
+  - issuers.yaml
+  - wildcard-cert.yaml

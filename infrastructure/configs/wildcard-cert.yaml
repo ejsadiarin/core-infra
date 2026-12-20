@@ -1,0 +1,16 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: gateway
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: lab-wildcard
+  namespace: gateway
+spec:
+  secretName: lab-wildcard-tls
+  issuerRef: {kind: ClusterIssuer, name: letsencrypt-staging}   # switch to prod once Ready
+  dnsNames:
+    - lab.ejsadiarin.com
+    - "*.lab.ejsadiarin.com"

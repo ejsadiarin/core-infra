@@ -1,0 +1,31 @@
+apiVersion: v1
+kind: Secret
+metadata:
+    name: cloudflare-api-token
+    namespace: cert-manager
+stringData:
+    api-token: ENC[AES256_GCM,data:EvmpvmVaV26R0kqOvpD86Y1qk0DglpWMwoWvfdSryR7YUoqR6go33Ptf00GTdLWgy+XmABk=,iv:OSqTu0hg1xAM/6WigbdXXqOJAvoG60hpi+u1s3mguoc=,tag:FkkC13k+odkddDN4EEMikQ==,type:str]
+sops:
+    age:
+        - enc: |
+            -----BEGIN AGE ENCRYPTED FILE-----
+            YWdlLWVuY3J5cHRpb24ub3JnL3YxCi0+IFgyNTUxOSBmdzcvSGtCYjlxYmZtUXEr
+            WjdMS2RyOXNMT1Y2UzZ0ODBRSWwwS2hicndrCnVFeW8xMi9meURmYzNUSlRGOVpM
+            Zlh6S05DeHJzOTNUNXljY1VvWURTMkEKLS0tIEE3TTZvZEkvNVluUEUrV0JhdXN6
+            NXVYdldFb2ZZanNCTUlyd01vRXM0L3cKzidXt32a7pCsMU2JYe43y8WVhre4E1Xe
+            wCJaZvr+vu/TMoVmwKBRha+bijSlWH1ZmRUFDdxeLBgXMyvrWM8oXA==
+            -----END AGE ENCRYPTED FILE-----
+          recipient: age1cmwn4exr702nt75klnl7el9ny833vz8j7aj3ecsu5tc4vhy8juzqjl84xy
+        - enc: |
+            -----BEGIN AGE ENCRYPTED FILE-----
+            YWdlLWVuY3J5cHRpb24ub3JnL3YxCi0+IFgyNTUxOSBJemlyb3RxZC9RdDNsbnIx
+            WUVic3dZWmEzbHduWDV6elg3TEdCWURlb1VNCmhEUnBVOGJxYmZGWjBkeVVXbEky
+            Qk1BUXJRb0cwaE9JVVV3T2VKNEhJcmsKLS0tIDV6ODlNdDA0aEwyRjVxUi9OUUll
+            alBScEwzWUg5UGRGNE1YU2x1SHpJWWsKnvxjR31hn4ZTUfhYrBnWt1xP1cHDhUnu
+            HhhX9voVWhHiUcxqglc5x+ng9hruZ1Qe3tB5PPbVA11+CpftmruRSw==
+            -----END AGE ENCRYPTED FILE-----
+          recipient: age1y4xexseamm62wkck6zh8wu6075az97wylnh8s03ez0mcd0gkj3zs0dyvjz
+    encrypted_regex: ^(data|stringData)$
+    lastmodified: "2026-12-20T18:16:03Z"
+    mac: ENC[AES256_GCM,data:IvI9qD9v7XK1nDTT5h46nYtBIaRhBMyKN/Tog8kaHJCVFX1pzt0NAngqVA8GL1Dy1Qhos/ruyMgjZ1bKHAkI7+K4qnilK35pe1Cbbg3raJW8cWAdlJhLWYX7Q1tmqqP3mr8EHWOKzbFW1fLYEBh0dUPC+2vUeVDfKSq/Y+LHn2o=,iv:Dc01RyutH5g2N6dYHdCiocs8vSHaKnFLY0qGmn/Aid8=,tag:tEGpAnR9Oe4a8P6vgUwi1w==,type:str]
+    version: 3.13.3
