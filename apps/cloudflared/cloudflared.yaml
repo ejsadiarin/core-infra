@@ -1,0 +1,85 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: cloudflared
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: cloudflared
+  namespace: cloudflared
+data:
+  config.yaml: |
+    tunnel: 9bc7b4bd-d462-41fb-a521-7454a90d1c23
+    credentials-file: /etc/cloudflared/creds/credentials.json
+    metrics: 0.0.0.0:2000
+    no-autoupdate: true
+    ingress:
+      # Every hostname pointed at this tunnel goes to the public Gateway,
+      # which decides by Host header. Unknown hosts get the Gateway's 404.
+      # Its fixed address, not a Service name: the Gateway has none (section 12).
+      - service: http://172.31.255.3:80
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: cloudflared
+  namespace: cloudflared
+  annotations:
+    reloader.stakater.com/auto: "true"
+spec:
+  replicas: 2
+  selector:
+    matchLabels: {app: cloudflared}
+  template:
+    metadata:
+      labels: {app: cloudflared}
+    spec:
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: DoNotSchedule   # never both on one node
+          labelSelector:
+            matchLabels: {app: cloudflared}
+          # Count only pods of the same version, or an update can leave both on one node.
+          matchLabelKeys: [pod-template-hash]
+      securityContext:
+        sysctls:
+          - {name: net.ipv4.ping_group_range, value: "65532 65532"}
+      containers:
+        - name: cloudflared
+          image: cloudflare/cloudflared:2026.12.2
+          args: [tunnel, --config, /etc/cloudflared/config/config.yaml, run]
+          livenessProbe:
+            httpGet: {path: /ready, port: 2000}
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            failureThreshold: 3
+          resources:
+            requests: {cpu: 20m, memory: 64Mi}
+            limits: {memory: 256Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            runAsUser: 65532
+            capabilities: {drop: [ALL]}
+          volumeMounts:
+            - {name: config, mountPath: /etc/cloudflared/config, readOnly: true}
+            - {name: creds, mountPath: /etc/cloudflared/creds, readOnly: true}
+      volumes:
+        - name: config
+          configMap: {name: cloudflared}
+        - name: creds
+          secret: {secretName: cloudflared-credentials}
+---
+# A drain (section 19's upgrades) waits rather than take the last connector.
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: cloudflared
+  namespace: cloudflared
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels: {app: cloudflared}
