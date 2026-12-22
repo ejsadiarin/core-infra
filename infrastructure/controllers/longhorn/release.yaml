@@ -40,6 +40,9 @@ spec:
       storageMinimalAvailablePercentage: 25     # stop scheduling before the OS disk fills
       storageOverProvisioningPercentage: 100
       nodeDownPodDeletionPolicy: delete-both-statefulset-and-deployment-pod
+      # A stopped app's volume is still backed up nightly: Longhorn attaches it
+      # for the backup. Without this, nightly-b2 skips every detached volume.
+      allowRecurringJobWhileVolumeDetached: true
     defaultBackupStore:
       backupTarget: s3://ejsadiarin-k3s-homelab-cluster@us-east-005/longhorn
       backupTargetCredentialSecret: b2-longhorn
