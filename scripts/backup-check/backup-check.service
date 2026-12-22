@@ -1,0 +1,8 @@
+[Unit]
+Description=Check that every homelab backup is fresh (homelab-backup-restore.md 2.3)
+Wants=network-online.target
+After=network-online.target k3s.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/backup-check

@@ -1,0 +1,122 @@
+#!/usr/bin/env bash
+# Daily backup check (homelab-backup-restore.md section 2.3). Runs on sirius
+# as root from backup-check.timer, and posts to ntfy only when something is
+# stale or failed. Reads /etc/backup-check/env (see env.example).
+#
+# Every layer that does not exist yet is skipped, not failed: CloudNativePG
+# until a Cluster exists, restic until RESTIC_REPOSITORY is set.
+#
+# Test from the laptop, read-only and without posting:
+#   ENV_FILE=/dev/null KUBECTL=kubectl DRY_RUN=1 ./backup-check
+set -uo pipefail
+
+ENV_FILE=${ENV_FILE:-/etc/backup-check/env}
+# shellcheck disable=SC1090
+[ -r "$ENV_FILE" ] && . "$ENV_FILE"
+KUBECTL=${KUBECTL:-k3s kubectl}
+DRY_RUN=${DRY_RUN:-0}
+ETCD_MAX_H=${ETCD_MAX_H:-7}
+MAX_H=${MAX_H:-26}
+
+now=$(date +%s)
+fails=()
+notes=()
+fail() { fails+=("$1"); }
+note() { notes+=("$1"); }
+k() { $KUBECTL "$@"; }
+
+# age_h <timestamp>: whole hours since then; empty if it cannot be read
+age_h() { local t; t=$(date -d "$1" +%s 2>/dev/null) || return 1; echo $(( (now - t) / 3600 )); }
+
+# newest <timestamp...>: the latest of the timestamps, as given
+newest() { local best="" bt=0 t s; for s in "$@"; do t=$(date -d "$s" +%s 2>/dev/null) || continue; [ "$t" -gt "$bt" ] && { bt=$t; best=$s; }; done; echo "$best"; }
+
+check_fresh() { # check_fresh <label> <timestamp or empty> <max hours>
+  local h
+  if [ -z "$2" ]; then fail "$1: none found"; return; fi
+  h=$(age_h "$2") || { fail "$1: unreadable time '$2'"; return; }
+  if [ "$h" -ge "$3" ]; then fail "$1: newest is ${h} h old ($2), limit $3 h"; else note "$1: ${h} h old"; fi
+}
+
+# --- etcd: an S3 snapshot newer than ETCD_MAX_H hours
+if j=$(k get etcdsnapshotfiles.k3s.cattle.io -o json 2>&1); then
+  mapfile -t ts < <(jq -r '.items[] | select(.spec.location | startswith("s3://")) | select(.status.readyToUse) | .status.creationTime' <<<"$j")
+  check_fresh "etcd s3 snapshot" "$(newest "${ts[@]}")" "$ETCD_MAX_H"
+else
+  fail "etcd: cannot list snapshots: $j"
+fi
+
+# --- Longhorn volumes: each volume's newest Completed backup newer than MAX_H
+if vj=$(k -n longhorn-system get volumes.longhorn.io -o json 2>&1) && bj=$(k -n longhorn-system get backups.longhorn.io -o json 2>&1); then
+  mapfile -t vols < <(jq -r '.items[].metadata.name' <<<"$vj")
+  [ "${#vols[@]}" -eq 0 ] && note "longhorn: no volumes"
+  for v in "${vols[@]}"; do
+    pvc=$(jq -r --arg v "$v" '.items[] | select(.metadata.name == $v) | (.status.kubernetesStatus.namespace // "") + "/" + (.status.kubernetesStatus.pvcName // "")' <<<"$vj")
+    mapfile -t ts < <(jq -r --arg v "$v" '.items[] | select(.status.volumeName == $v and .status.state == "Completed") | .status.snapshotCreatedAt' <<<"$bj")
+    check_fresh "longhorn backup of $v ($pvc)" "$(newest "${ts[@]}")" "$MAX_H"
+  done
+else
+  fail "longhorn: cannot list volumes or backups"
+fi
+
+# --- Longhorn system backup: a Ready one newer than MAX_H
+if j=$(k -n longhorn-system get systembackups.longhorn.io -o json 2>&1); then
+  mapfile -t ts < <(jq -r '.items[] | select(.status.state == "Ready") | .status.createdAt' <<<"$j")
+  check_fresh "longhorn system backup" "$(newest "${ts[@]}")" "$MAX_H"
+else
+  fail "longhorn: cannot list system backups: $j"
+fi
+
+# --- CloudNativePG: per Cluster, a completed Backup newer than MAX_H, and
+# ContinuousArchiving True. Times come from the Backup objects: with the
+# Barman Cloud plugin the Cluster's lastSuccessfulBackup is deprecated.
+if cj=$(k get clusters.postgresql.cnpg.io -A -o json 2>&1) && bj=$(k get backups.postgresql.cnpg.io -A -o json 2>&1); then
+  mapfile -t cls < <(jq -r '.items[] | .metadata.namespace + "/" + .metadata.name' <<<"$cj")
+  [ "${#cls[@]}" -eq 0 ] && note "cnpg: no clusters yet, skipped"
+  for c in "${cls[@]}"; do
+    ns=${c%/*} n=${c#*/}
+    mapfile -t ts < <(jq -r --arg ns "$ns" --arg n "$n" '.items[] | select(.metadata.namespace == $ns and .spec.cluster.name == $n and .status.phase == "completed") | .status.stoppedAt' <<<"$bj")
+    check_fresh "cnpg base backup of $c" "$(newest "${ts[@]}")" "$MAX_H"
+    arch=$(jq -r --arg ns "$ns" --arg n "$n" '.items[] | select(.metadata.namespace == $ns and .metadata.name == $n) | [.status.conditions[]? | select(.type == "ContinuousArchiving") | .status][0] // "missing"' <<<"$cj")
+    [ "$arch" = True ] || fail "cnpg $c: ContinuousArchiving is $arch"
+  done
+else
+  fail "cnpg: cannot list clusters or backups"
+fi
+
+# --- restic: once the job runs on sirius (homelab-k3s.md section 3.2)
+if [ -n "${RESTIC_REPOSITORY:-}" ]; then
+  if j=$(restic snapshots --host "${RESTIC_HOST:-sirius}" --latest 1 --json 2>&1); then
+    check_fresh "restic snapshot" "$(jq -r '.[-1].time // empty' <<<"$j")" "$MAX_H"
+  else
+    fail "restic: cannot list snapshots: $(tail -1 <<<"$j")"
+  fi
+  if [ "$(date +%u)" = 7 ]; then
+    restic check --read-data-subset=5% >/dev/null 2>&1 || fail "restic: check --read-data-subset=5% failed"
+  fi
+else
+  note "restic: not set up, skipped"
+fi
+
+printf '%s\n' "${notes[@]}"
+if [ "${#fails[@]}" -eq 0 ]; then
+  echo "all backups fresh"
+  exit 0
+fi
+
+msg=$(printf '%s\n' "${fails[@]}")
+printf 'FAIL: %s\n' "${fails[@]}" >&2
+if [ "$DRY_RUN" = 1 ]; then
+  echo "(dry run: not posted to ntfy)" >&2
+elif [ -n "${NTFY_URL:-}" ] && [ -n "${NTFY_TOKEN:-}" ]; then
+  # NTFY_RESOLVE (host:443:address) reaches the Compose ntfy over the LAN:
+  # the tailnet rules let sirius reach homelab on port 6443 only.
+  curl -fsS -m 20 -o /dev/null ${NTFY_RESOLVE:+--resolve "$NTFY_RESOLVE"} \
+    -H "Authorization: Bearer $NTFY_TOKEN" \
+    -H "Title: Backup check failed on $(hostname)" -H "Priority: high" -H "Tags: warning" \
+    --data-binary "$msg" "$NTFY_URL/${NTFY_TOPIC:-homelab-backups}" \
+    || echo "could not post to ntfy" >&2
+else
+  echo "NTFY_URL or NTFY_TOKEN not set: not posted" >&2
+fi
+exit 1
