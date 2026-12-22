@@ -1,0 +1,40 @@
+# Suspended straight after bootstrap (homelab-backup-restore.md section 4.6).
+# cloudflared is never created here: it would join production's tunnel and
+# serve real visitors.
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: apps
+  namespace: flux-system
+spec:
+  dependsOn: [{name: infra-configs}]
+  interval: 10m
+  retryInterval: 2m
+  prune: true
+  path: ./apps
+  sourceRef: {kind: GitRepository, name: flux-system}
+  decryption:
+    provider: sops
+    secretRef: {name: sops-age}
+  patches:
+    - target: {kind: HelmRelease}
+      patch: |
+        apiVersion: helm.toolkit.fluxcd.io/v2
+        kind: HelmRelease
+        metadata:
+          name: all                   # ignored; target selects every HelmRelease
+        spec:
+          install: {crds: CreateReplace}
+          upgrade: {crds: CreateReplace}
+    - target: {namespace: cloudflared}
+      patch: |
+        apiVersion: v1
+        kind: Namespace
+        metadata: {name: all}
+        $patch: delete
+    - target: {kind: Namespace, name: cloudflared}
+      patch: |
+        apiVersion: v1
+        kind: Namespace
+        metadata: {name: cloudflared}
+        $patch: delete

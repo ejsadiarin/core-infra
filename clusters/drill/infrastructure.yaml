@@ -1,0 +1,86 @@
+# The drill cluster (homelab-backup-restore.md section 4.1): the same
+# Kustomizations as clusters/homelab, with patches so that a drill never
+# changes production. Bootstrap adds flux-system/ beside this file.
+#
+#   Cilium      the drill's own API address and network card, never k3s.lab
+#   CoreDNS     one replica: one node
+#   Longhorn    no RecurringJobs: they would back up into production's store
+#   Certificate letsencrypt-staging: production's rate limits stay untouched
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: infra-controllers
+  namespace: flux-system
+spec:
+  interval: 30m
+  retryInterval: 2m
+  timeout: 15m
+  prune: true
+  wait: true
+  path: ./infrastructure/controllers
+  sourceRef: {kind: GitRepository, name: flux-system}
+  decryption:
+    provider: sops
+    secretRef: {name: sops-age}
+  patches:
+    - target: {kind: HelmRelease}
+      patch: |
+        apiVersion: helm.toolkit.fluxcd.io/v2
+        kind: HelmRelease
+        metadata:
+          name: all                   # ignored; target selects every HelmRelease
+        spec:
+          install: {crds: CreateReplace}
+          upgrade: {crds: CreateReplace}
+    # Inline values win over valuesFrom. k3s.lab is production's sirius, and
+    # the drill laptop's card is Wi-Fi, which production's "en+" misses.
+    - target: {kind: HelmRelease, name: cilium, namespace: kube-system}
+      patch: |
+        apiVersion: helm.toolkit.fluxcd.io/v2
+        kind: HelmRelease
+        metadata: {name: cilium, namespace: kube-system}
+        spec:
+          values:
+            k8sServiceHost: 100.75.182.39   # <DRILL_TS_IP>
+            devices: [wlp2s0, tailscale0]   # <DRILL_NIC>
+    - target: {kind: HelmRelease, name: coredns, namespace: kube-system}
+      patch: |
+        apiVersion: helm.toolkit.fluxcd.io/v2
+        kind: HelmRelease
+        metadata: {name: coredns, namespace: kube-system}
+        spec:
+          values:
+            replicaCount: 1
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: infra-configs
+  namespace: flux-system
+spec:
+  dependsOn: [{name: infra-controllers}]
+  interval: 30m
+  retryInterval: 2m
+  prune: true
+  wait: true
+  path: ./infrastructure/configs
+  sourceRef: {kind: GitRepository, name: flux-system}
+  decryption:
+    provider: sops
+    secretRef: {name: sops-age}
+  patches:
+    # Never created here. The restored set brings them back too: section 4.7
+    # deletes those by hand, before their first run.
+    - target: {group: longhorn.io, kind: RecurringJob}
+      patch: |
+        apiVersion: longhorn.io/v1beta2
+        kind: RecurringJob
+        metadata: {name: all}
+        $patch: delete
+    - target: {kind: Certificate, name: lab-wildcard, namespace: gateway}
+      patch: |
+        apiVersion: cert-manager.io/v1
+        kind: Certificate
+        metadata: {name: lab-wildcard, namespace: gateway}
+        spec:
+          issuerRef: {kind: ClusterIssuer, name: letsencrypt-staging}
