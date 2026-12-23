@@ -1,0 +1,115 @@
+#!/usr/bin/env bash
+# Start every backup now, wait, and print one pass/fail list. Run it on the
+# laptop before a risky change; the nightly jobs run without it.
+#
+#   ,backup-now               everything
+#   ,backup-now --no-restic   the cluster only (a few minutes)
+#   ,backup-now --check       start nothing: is every cluster backup fresh?
+#
+# What it starts, all to Backblaze B2:
+#   databases    a CloudNativePG base backup of every Cluster
+#   volumes      Longhorn's nightly-b2, then nightly-system (in that order: a
+#                system backup points at the newest volume backups it finds)
+#   host files   ,backup-homelab and ,verify-backup on $RESTIC_ON (default
+#                homelab; sirius once the Immich library is there)
+# etcd is only checked: k3s snapshots it every 6 hours by itself.
+#
+# A run counts towards what Longhorn keeps (14 volume, 7 system backups), so
+# each extra run shortens that history by a night.
+# Guide: coregateway docs/deploy/homelab-backup-restore.md section 2.4.
+set -uo pipefail
+
+API=https://k3s.lab.ejsadiarin.com:6443
+RESTIC_ON=${RESTIC_ON:-homelab}
+export KUBECONFIG=${KUBECONFIG:-$HOME/.kube/homelab.yaml}
+here=$(cd "$(dirname "$(readlink -f "$0")")" && pwd)
+
+restic=1 check=0
+for a in "$@"; do
+  case $a in
+    --no-restic) restic=0 ;;
+    --check) check=1 ;;
+    *) sed -n '2,/^set /p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 2 ;;
+  esac
+done
+
+[ "$(kubectl config view --minify -o jsonpath='{.clusters[0].cluster.server}')" = "$API" ] ||
+  { echo "STOP: kubectl does not point at $API"; exit 1; }
+
+start=$(date +%s)
+id=now-$(date +%Y%m%d-%H%M%S)
+failed=0
+say() { printf '%s  %s\n' "$(date +%H:%M:%S)" "$*"; }
+pass() { say "PASS  $*"; }
+bad() { say "FAIL  $*"; }
+
+database() { # <namespace> <cluster>
+  local ns=$1 c=$2 b=$2-$id s="" i
+  kubectl cnpg backup "$c" -n "$ns" --backup-name "$b" --method plugin \
+    --plugin-name barman-cloud.cloudnative-pg.io >/dev/null || { bad "database $ns/$c: could not start"; return 1; }
+  for ((i = 0; i < 360; i++)); do
+    s=$(kubectl -n "$ns" get backups.postgresql.cnpg.io "$b" -o jsonpath='{.status.phase}' 2>/dev/null)
+    case $s in
+      completed) pass "database $ns/$c"; return 0 ;;
+      failed) break ;;
+    esac
+    sleep 5
+  done
+  bad "database $ns/$c: ${s:-no status} (kubectl -n $ns describe backups.postgresql.cnpg.io $b)"
+  return 1
+}
+
+longhorn_job() { # <recurring job> <minutes>
+  local s="" i
+  kubectl -n longhorn-system create job "$1-$id" --from="cronjob/$1" >/dev/null || { bad "$1: could not start"; return 1; }
+  for ((i = 0; i < $2 * 12; i++)); do
+    s=$(kubectl -n longhorn-system get job "$1-$id" -o jsonpath='{range .status.conditions[?(@.status=="True")]}{.type} {end}' 2>/dev/null)
+    case $s in *Complete*|*Failed*) break ;; esac
+    sleep 5
+  done
+  case $s in *Complete*) return 0 ;; esac
+  bad "$1: ${s:-still running after $2 minutes} (kubectl -n longhorn-system logs job/$1-$id)"
+  return 1
+}
+
+# The job can finish without a volume's backup, so look at the backups.
+volumes() {
+  local n
+  longhorn_job nightly-b2 60 || return 1
+  n=$({ kubectl -n longhorn-system get volumes.longhorn.io -o json
+        kubectl -n longhorn-system get backups.longhorn.io -o json; } |
+    jq -rs --argjson t "$start" '
+      [.[1].items[] | select(.status.state == "Completed"
+        and (.status.snapshotCreatedAt | sub("\\.[0-9]+"; "") | fromdateiso8601) >= $t) | .status.volumeName] as $done
+      | [.[0].items[].metadata.name | select(. as $v | $done | index($v) | not)] | join(" ")') ||
+    { bad "volumes: could not read the backups"; return 1; }
+  [ -z "$n" ] || { bad "volumes with no new backup: $n"; return 1; }
+  pass "volumes"
+  longhorn_job nightly-system 15 || return 1
+  pass "volume records (system backup)"
+}
+
+if [ "$check" = 0 ]; then
+  clusters=$(kubectl get clusters.postgresql.cnpg.io -A -o jsonpath='{range .items[*]}{.metadata.namespace} {.metadata.name}{"\n"}{end}') ||
+    { echo "STOP: cannot list the databases"; exit 1; }
+  say "started: databases and volumes"
+  pids=()
+  while read -r ns c; do [ -n "$c" ] && { database "$ns" "$c" & pids+=($!); }; done <<<"$clusters"
+  volumes & pids+=($!)
+  for p in "${pids[@]}"; do wait "$p" || failed=1; done
+
+  if [ "$restic" = 1 ]; then
+    say "started: restic on $RESTIC_ON"
+    # -t: it may ask for a sudo password. An interactive shell, for its PATH.
+    if ssh -t "$RESTIC_ON" "zsh -ic ',backup-homelab && ,verify-backup'"; then pass "host files (restic on $RESTIC_ON)"
+    else bad "host files (restic on $RESTIC_ON)"; failed=1; fi
+  fi
+fi
+
+echo
+say "age of every cluster backup:"
+if ENV_FILE=/dev/null KUBECTL=kubectl DRY_RUN=1 "$here/backup-check/backup-check"; then :; else failed=1; fi
+
+echo
+if [ "$failed" = 0 ]; then echo "ALL GOOD"; else echo "SOMETHING FAILED: see the FAIL lines above"; fi
+exit "$failed"
