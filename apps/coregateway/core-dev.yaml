@@ -1,0 +1,63 @@
+# Read-only access for developing CORE on homelab: enough for
+# scripts/,core-status and kubectl logs. A deploy is a pushed tag change, so it
+# needs no more. It cannot read Secrets, exec into pods or change anything.
+# Its token is made by hand and is never in Git. To revoke it, delete this
+# ServiceAccount: Flux makes a new one, and the old token stays dead.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: core-dev
+  namespace: coregateway
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: core-dev-view
+  namespace: coregateway
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: view}
+subjects:
+  - {kind: ServiceAccount, name: core-dev, namespace: coregateway}
+---
+# The built-in view role does not cover CloudNativePG's objects.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: core-dev-database
+  namespace: coregateway
+rules:
+  - apiGroups: [postgresql.cnpg.io]
+    resources: [clusters, backups, scheduledbackups, poolers]
+    verbs: [get, list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: core-dev-database
+  namespace: coregateway
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: core-dev-database}
+subjects:
+  - {kind: ServiceAccount, name: core-dev, namespace: coregateway}
+---
+# Did Flux apply the commit?
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: core-dev-flux
+  namespace: flux-system
+rules:
+  - apiGroups: [kustomize.toolkit.fluxcd.io]
+    resources: [kustomizations]
+    verbs: [get, list, watch]
+  - apiGroups: [source.toolkit.fluxcd.io]
+    resources: [gitrepositories]
+    verbs: [get, list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: core-dev-flux
+  namespace: flux-system
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: core-dev-flux}
+subjects:
+  - {kind: ServiceAccount, name: core-dev, namespace: coregateway}

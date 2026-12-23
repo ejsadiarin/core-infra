@@ -65,7 +65,7 @@ metadata:
   name: coredb-daily
   namespace: coregateway
 spec:
-  schedule: "0 30 3 * * *"           # six fields: seconds first
+  schedule: "0 30 19 * * *"          # 03:30 in Manila: six fields, seconds first, in UTC
   cluster: {name: coredb}
   method: plugin
   pluginConfiguration:
