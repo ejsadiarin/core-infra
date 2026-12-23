@@ -29,12 +29,19 @@ spec:
     enablePodAntiAffinity: true
     topologyKey: kubernetes.io/hostname
     podAntiAffinityType: required    # never both on one node (the default, "preferred", allows it)
-  bootstrap:
-    initdb:                          # becomes `recovery` after the first backup (step 7)
+  bootstrap:                         # read only when the cluster is created: a rebuild recovers from B2
+    recovery:
+      source: origin
       database: coredb
       owner: neondb_owner
       secret: {name: coredb-owner}
-      dataChecksums: true
+  externalClusters:
+    - name: origin
+      plugin:
+        name: barman-cloud.cloudnative-pg.io
+        parameters:
+          barmanObjectName: coredb-b2
+          serverName: coredb          # the lineage to read from
   managed:
     roles:
       - name: neondb_owner           # a superuser, as on Compose and on Neon
