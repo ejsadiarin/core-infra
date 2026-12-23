@@ -1,0 +1,58 @@
+#!/usr/bin/env bash
+# CORE on the cluster at a glance. Read-only. Run it on the laptop.
+#
+#   ,core-status           Flux, versions, pods, database, warnings, addresses
+#   ,core-status <app>     that app: its pods, events, last errors and log lines
+#
+# Apps: coregateway-api web corefinance-api corefinance-worker coredraw-api
+#       coreban-api coreban-journal coreban-vault-worker coremcp
+# Runbook: coregateway docs/runbooks/core-on-k3s.md.
+set -uo pipefail
+export KUBECONFIG=${KUBECONFIG:-$HOME/.kube/homelab.yaml}
+ns=coregateway
+k() { kubectl -n "$ns" "$@"; }
+h() { printf '\n== %s\n' "$*"; }
+
+if [ $# -gt 0 ]; then
+  app=$1
+  if [ "$app" = corefinance-worker ]; then
+    h "schedule"; k get cronjob "$app" || exit 1
+    h "last runs"; k get jobs --sort-by=.metadata.creationTimestamp | grep -E "NAME|$app"
+    j=$(k get jobs --sort-by=.metadata.creationTimestamp -o name | grep "$app" | tail -1)
+    [ -z "$j" ] || { h "log of the last run"; k logs "$j" --tail 30; }
+    exit 0
+  fi
+  k get deployment "$app" >/dev/null || { sed -n '7,8p' "$0"; exit 1; }
+  h "pods"; k get pods -l app="$app" -o wide
+  h "events"; k get events --sort-by=.lastTimestamp | grep -E "NAME|LAST SEEN|/$app-" | tail -8
+  if [ "$app" = coreban-journal ]; then
+    h "log"; echo "not shown: its lines can name journal files. Yourself: kubectl -n $ns logs deploy/$app"
+    exit 0
+  fi
+  # Journal requests carry file names in their path: never print those lines.
+  h "errors in the last 24 h (up to 10)"
+  k logs -l app="$app" --prefix --since=24h --tail=-1 | grep -vi journal | grep -E 'level=ERROR|"level":"ERROR"| ERROR |"status":5[0-9][0-9]|status=5[0-9][0-9]' | tail -10
+  h "last log lines, without health checks"
+  k logs -l app="$app" --prefix --tail=300 | grep -viE 'journal|/health|jwks\.json|kube-probe' | tail -15
+  exit 0
+fi
+
+h "Flux (Applied revision = what the cluster runs)"
+flux get kustomization apps
+echo "core-infra main on GitHub: $(git ls-remote https://github.com/ejsadiarin/core-infra refs/heads/main | cut -c1-8)"
+h "versions"
+k get deploy,cronjob -o json | jq -r '.items[] | select(.metadata.name | test("pooler") | not)
+  | [.metadata.name, ((.spec.template // .spec.jobTemplate.spec.template).spec.containers[0].image | split(":")[-1]),
+     (if .kind == "CronJob" then "last run " + (.status.lastSuccessfulTime // "never") else "\(.status.readyReplicas // 0)/\(.spec.replicas) ready" end)] | @tsv' | column -t -s$'\t'
+h "pods that restarted or are not running"
+k get pods --no-headers | awk '$4 != "0" || ($3 != "Running" && $3 != "Completed")' | grep . || echo none
+h "database"
+k get cluster coredb
+echo "WAL archiving: $(k get cluster coredb -o jsonpath='{.status.conditions[?(@.type=="ContinuousArchiving")].status}')"
+echo "newest full backup: $(k get backups.postgresql.cnpg.io -o json | jq -r '[.items[].status | select(.phase == "completed") | .stoppedAt] | max')"
+h "warnings in the last hour or so"
+k get events --field-selector type=Warning --sort-by=.lastTimestamp 2>&1 | tail -6 | cut -c1-170
+h "addresses"
+for x in "200 /" "401 /api/auth/me" "401 /api/coreban/boards"; do
+  printf '%s %s (want %s)\n' "${x#* }" "$(curl -s -m 10 -o /dev/null -w '%{http_code}' "https://core.lab.ejsadiarin.com${x#* }")" "${x%% *}"
+done
