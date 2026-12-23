@@ -1,0 +1,856 @@
+# Homelab k3s: backup and restore
+
+How the cluster built in [`homelab-k3s.md`](./homelab-k3s.md) is backed up,
+and how it comes back: on the same machines after a loss, or on a separate
+cluster as a drill. The goal is the services and their data, not a
+byte-identical copy of the old cluster.
+
+It is written for a person or an agent to follow top to bottom. Every block
+that can destroy data starts with a hostname guard. **Agents: read
+[For agents](#for-agents-running-this-procedure) before running anything.**
+
+| Runbook | Used for |
+|---|---|
+| [`homelab-k3s.md`](./homelab-k3s.md) | Building the cluster. Sections 3–9 are reused here as stages |
+| [`immich-k3s-backup-restore.md`](./immich-k3s-backup-restore.md) | Immich in depth: database recovery (6.2), library restore (6.3), checks (8) |
+| [`coredb-backup-restore.md`](./coredb-backup-restore.md) | The gateway's own `pg_dump` files |
+| [`coreban-vault.md`](./coreban-vault.md) | The vault worker. **Its rule for agents applies here too** |
+| [`immich-restore-drill.md`](./immich-restore-drill.md) | The Compose-era drill, and the restic timer (section 12) |
+
+- [For agents running this procedure](#for-agents-running-this-procedure)
+- [1. The design](#1-the-design)
+- [2. Backups: set up, and know they work](#2-backups-set-up-and-know-they-work)
+- [3. The pass bar](#3-the-pass-bar)
+- [4. Path A: rebuild from Git](#4-path-a-rebuild-from-git)
+- [5. Path B: `sirius` lost, `homelab` alive](#5-path-b-sirius-lost-homelab-alive)
+- [6. `homelab` lost](#6-homelab-lost)
+- [7. Automation](#7-automation)
+- [8. Drill schedule](#8-drill-schedule)
+- [9. Troubleshooting](#9-troubleshooting)
+- [Run log](#run-log)
+
+---
+
+## For agents running this procedure
+
+1. **Know the mode before the first command.** `real` rebuilds production
+   on `sirius` and `homelab`. `drill` builds a separate cluster and must
+   never change production. Section 4.1 lists every difference. If you
+   cannot tell which mode the owner asked for, stop and ask.
+2. **Hostname guards are not optional.** Run every guarded block as
+   written. In a drill, no command runs on `sirius` or `homelab` except
+   reads that the owner approved.
+3. **A drill never writes to production's backups or names.** No
+   `restic backup`, `forget` or `prune`; no CloudNativePG archiving; no
+   Longhorn recurring jobs; no etcd snapshots to the `etcd/` folder; no
+   change to the `k3s.lab` or `*.lab` records; no tailnet routes advertised
+   (`tailscale set --advertise-routes`); no `cloudflared`; no Syncthing.
+   **And no deleting Longhorn `Backup`, `BackupVolume` or `SystemBackup`
+   objects on the drill:** its Longhorn mirrors production's B2 store, so
+   deleting one there deletes the real backup. Deleting the drill's own
+   volumes, claims and PVs is safe, and so is removing k3s (4.10).
+4. **The vault holds the owner's journal** (`AGENTS.md`, "Homelab vault").
+   Restoring `~/vault` copies the journal, so ask the owner before stage 2
+   **each run**, and run the restic restore only with their yes. Check the
+   result with counts only, as pass bar check 6 does; list, print or open
+   nothing under `~/vault` outside `~/vault/core`.
+5. **Keep a state file** (`~/restore-state`, one line per finished stage:
+   `stage-3 done 2026-12-12T10:04`). Resume from the first stage not in it.
+   Each stage's **Verify** must pass before its line is written.
+6. **Finish with the run log** at the end of this document: date, mode,
+   what failed, how long each stage took.
+
+---
+
+## 1. The design
+
+### 1.1 What is backed up
+
+| Layer | What | Tool | Where | When | Kept | Data at risk |
+|---|---|---|---|---|---|---|
+| Services | Every manifest, chart version, and Secret (sops-encrypted) | Git | GitHub `core-infra` | Every push | Full history | Nothing |
+| Keys | age key, k3s token and `config.yaml`, restic credentials, tunnel JSON, GPG key | Off-site store | Password manager + paper ([`homelab-k3s.md`](./homelab-k3s.md) section 2) | On change | Forever | Nothing |
+| Databases | `coredb`, Immich's database, `gitea-db` | CloudNativePG, Barman Cloud plugin | `b2://<B2_CLUSTER_BUCKET>/cnpg/<db>` | WAL continuously, base daily | 30 days, any second in it | Minutes |
+| Databases, second copy | Logical dumps | The gateway's `pg_dump`; Immich's nightly dump | Longhorn volume `coregateway-backups`; `library/backups` | Nightly | 3; 14 | A day |
+| Volumes | Every Longhorn volume (ntfy, gateway dumps, Gitea, Grafana, ML cache) | Longhorn backups | `…/longhorn` | 02:30 | 14 | A day |
+| Volume records | Longhorn's PVs, PVCs, volumes, recurring jobs | Longhorn system backup | `…/longhorn` | 03:15 | 7 | A day |
+| Feed attachments | Images and videos in coreban's Feed | **None yet**: R2 holds the only copy ([`coreban-attachments.md`](./coreban-attachments.md) section 10) | – | – | – | Everything in the bucket |
+| Host files on `sirius` | Immich library, `~/vault` | restic (`,backup-homelab`) | The restic bucket | 03:00 | Until pruned | A day (the phone keeps new photos) |
+| Cluster state | Every Kubernetes object | k3s etcd snapshots | `…/etcd` | Every 6 h | 7 days | 6 hours; used by path B only |
+
+Not restored, because they rebuild themselves: Grafana's volume (backed
+up, but victoria-metrics-k8s-stack sits in `infra-controllers` and creates a
+new one before the restore; dashboards live in Git), the metrics and logs
+volumes (on `local-path`, never backed up), Valkey's queue, container
+images.
+
+The two database rows give `coredb` and Immich's database two independent
+copies, made by different tools, in different buckets. Section 3 uses that:
+a restore passes only when the two agree. `gitea-db` has only the first.
+
+### 1.2 Why these tools, and not Velero
+
+Velero backs up Kubernetes objects and the files in volumes. Here it would
+add a fourth tool and replace none:
+
+- **Objects are already in Git.** Flux rebuilds every Deployment, Secret and
+  route from `core-infra`. A second copy of them is a second truth that can
+  disagree with the first.
+- **It cannot back up `hostPath` volumes**, which is how the vault and the
+  journal are mounted (Velero's file-system backup documents this limit).
+  restic would stay for them anyway.
+- **Copying a live database's files is not a database backup.**
+  CloudNativePG's WAL archive gives a consistent restore to any second, and
+  it would stay too.
+- **Velero shares one encryption key across all its repositories**, and
+  anyone with access to the bucket can decrypt them. restic encrypts with
+  its own password.
+
+restic stays because the data it covers is plain files on a host, outside
+Kubernetes. Those restores need no cluster at all, which is also the way back
+to Compose ([`immich-k3s-backup-restore.md`](./immich-k3s-backup-restore.md)
+section 6.6). It has been restored from before
+([`immich-restore-drill.md`](./immich-restore-drill.md)).
+
+Revisit Velero if apps arrive whose data lives in Longhorn volumes with no
+native backup and no way to stop them cleanly. Longhorn's own backups cover
+that case today.
+
+### 1.3 Two restore paths, one drill
+
+| Path | Use it when | Uses | Section |
+|---|---|---|---|
+| **A. Rebuild from Git** | Both nodes lost; the cluster is broken beyond repair; **every drill** | Git, the keys, CloudNativePG, Longhorn and restic backups. Not etcd | 4 |
+| **B. etcd snapshot onto a new `sirius`** | `sirius` died, `homelab` still runs; a k3s upgrade went wrong | The etcd snapshot, then A's data steps for what was on `sirius`'s disk | 5 |
+| `homelab` lost | `homelab` died, `sirius` runs | A rejoin; nothing irreplaceable is on `homelab` | 6 |
+
+Path A is the main one because it depends on nothing from the old cluster:
+not its node names, addresses, certificates or volume records. That is also
+why it can run on a separate cluster. **The drill is path A in drill mode**,
+so every drill tests the procedure a real loss would use.
+
+---
+
+## 2. Backups: set up, and know they work
+
+### 2.1 Where each backup is set up
+
+| Backup | Set up in |
+|---|---|
+| etcd snapshots | [`homelab-k3s.md`](./homelab-k3s.md) section 4 |
+| Longhorn volume backups (`nightly-b2`) | [`homelab-k3s.md`](./homelab-k3s.md) section 10.2 |
+| Longhorn system backup (`nightly-system`) | [`homelab-k3s.md`](./homelab-k3s.md) section 10.2 |
+| Off-site store contents | [`homelab-k3s.md`](./homelab-k3s.md) section 18 |
+| Immich's database | [`immich-migration.md`](./immich-migration.md) section 5.2 |
+| `coredb` | [`homelab-k3s.md`](./homelab-k3s.md) section 15.8 |
+| `gitea-db` | [`homelab-k3s.md`](./homelab-k3s.md) section 16.4 |
+| Every database's recovery form | Section 2.2 below |
+| restic on `sirius` | [`homelab-k3s.md`](./homelab-k3s.md) section 3.2 step 2 |
+| The daily check | Section 2.3 below |
+| All of it at once, by hand | Section 2.4 below |
+
+### 2.2 Databases are kept in their recovery form
+
+A CloudNativePG `Cluster` reads its `bootstrap` block only when it is
+created, and changing the block later is allowed and ignored. So **once a
+database's first base backup is in B2**, change its manifest in Git from
+`initdb` to `bootstrap.recovery`, and leave it so. A cluster created from
+Git then recovers from B2 by itself, in a real restore or a drill, with no
+edit at the worst moment.
+
+Each archive in the bucket is a lineage, named by `serverName`. The
+lineages are counted: `coredb`, then `coredb-g2`, `coredb-g3` (Immich's:
+`immich-database`, `immich-database-g2`, as in
+[`immich-k3s-backup-restore.md`](./immich-k3s-backup-restore.md) section 6.2):
+
+```yaml
+# apps/coregateway/coredb.yaml, in its recovery form (Immich's database.yaml has the same shape)
+spec:
+  bootstrap:
+    recovery:
+      source: origin
+      database: coredb                # or the default name, `app`, is assumed
+      owner: neondb_owner
+      secret: {name: coredb-owner}
+  externalClusters:
+    - name: origin
+      plugin:
+        name: barman-cloud.cloudnative-pg.io
+        parameters:
+          barmanObjectName: coredb-b2
+          serverName: coredb            # the lineage to read from
+  plugins:
+    - name: barman-cloud.cloudnative-pg.io
+      isWALArchiver: true
+      parameters:
+        barmanObjectName: coredb-b2
+        serverName: coredb              # the lineage it writes: the same, while this cluster lives
+```
+
+A new cluster refuses to archive into a lineage that already has files
+("Expected empty archive"), which protects the history it recovers from.
+So a **real** path A restore first moves the write side to the next
+lineage, and afterwards the read side follows (4.8 and 4.10). A drill never
+writes, so it changes neither (4.1).
+
+**Verify**, after switching each database:
+
+```sh
+grep -A2 'bootstrap:' apps/coregateway/coredb.yaml apps/immich/database.yaml apps/gitea/gitea.yaml   # all: recovery
+flux get kustomization apps                         # Ready: the change was accepted and ignored
+```
+
+### 2.3 The daily backup check
+
+A backup nobody checks stops silently. A systemd timer on `sirius` checks
+every layer at 06:00 and posts to ntfy only when something is wrong. It runs
+on the host, with `k3s kubectl`, so it needs no image. ntfy runs in the
+cluster, so a check that cannot post is itself a sign: the phone's ntfy app
+shows the server unreachable.
+
+| Check | Fails when |
+|---|---|
+| etcd | `k3s etcd-snapshot ls` has no `s3` snapshot newer than 7 hours |
+| CloudNativePG | For `coredb`, Immich and `gitea-db`: no `Backup` in phase `completed` newer than 26 hours, or the cluster's `ContinuousArchiving` condition is not `True` |
+| Longhorn volumes | Any volume's newest backup is older than 26 hours (`kubectl -n longhorn-system get backups.longhorn.io`) |
+| Longhorn system | No `SystemBackup` in state `Ready` newer than 26 hours |
+| restic | `restic snapshots --host sirius --latest 1` is older than 26 hours |
+| restic data | Sundays only: `restic check --read-data-subset=5%` fails |
+
+It lives in `core-infra/scripts/backup-check`: the script, its unit and
+timer, and `env.example`. Installed on `sirius` on 2026-12-22 (build guide,
+order of work step 4):
+
+| What | Where |
+|---|---|
+| Script | `/usr/local/bin/backup-check`, run as root by `backup-check.service` |
+| Timer | `backup-check.timer`, daily at 06:00, `Persistent=true` (a missed run happens at boot) |
+| Settings | `/etc/backup-check/env`, `root:root`, mode `600`: it holds the token. Not in Git |
+| ntfy login | User `backup-check` on the Compose ntfy, **write-only** to `homelab-backups` and nothing else, with one token |
+
+Each layer that does not exist yet is skipped, not failed: CloudNativePG
+until its first `Cluster` appears, restic until `RESTIC_REPOSITORY` is set
+in the env file. Nothing has to be edited when they arrive, but each one's
+first run is its first test: read the journal that morning. The
+CloudNativePG times are read from the `Backup` objects, not from the
+`Cluster` status: with the Barman Cloud plugin, the `Cluster`'s
+`lastSuccessfulBackup` fields are deprecated and stop updating.
+
+The address is in the env file, so ntfy's move is a one-line change:
+`https://ntfy.local.ejsadiarin.com` (the Compose ntfy) until ntfy moves into
+the cluster (build guide, section 16), then `https://ntfy.lab.ejsadiarin.com`.
+While it is the Compose ntfy, `NTFY_RESOLVE` sends the request to
+`homelab`'s LAN address: the tailnet rules let `sirius` reach `homelab` on
+port 6443 only, so `ntfy.local`'s tailnet address times out from `sirius`.
+Delete that line at the move.
+
+Give the restic timer an `OnFailure=` unit that posts to the same topic, so
+a failed nightly is reported the same morning.
+
+**Install** (laptop, then `sirius`). The token goes from ntfy to `sirius`
+without being printed. The ntfy CLI writes to stderr, so the `2>&1` is what
+puts the token in the pipe; without it, the token prints on screen and must
+be revoked (`ntfy token remove`):
+
+```sh
+ssh homelab 'docker exec -e NTFY_PASSWORD="$(head -c 24 /dev/urandom | base64)" ntfy ntfy user add backup-check
+docker exec ntfy ntfy access backup-check homelab-backups write-only'
+ssh homelab 'docker exec ntfy ntfy token add backup-check 2>&1' | grep -o 'tk_[a-z0-9]*' \
+  | ssh sirius 'umask 077; cat > ~/backup-check.token; wc -c < ~/backup-check.token'   # 33
+scp -r core-infra/scripts/backup-check sirius:
+```
+
+```sh
+[ "$(hostname)" = sirius ] || echo "STOP: this is not sirius"
+cd ~/backup-check
+sudo install -m 755 backup-check /usr/local/bin/backup-check
+sudo install -m 644 backup-check.service backup-check.timer /etc/systemd/system/
+sudo install -d -m 700 /etc/backup-check
+awk -v f="$HOME/backup-check.token" 'BEGIN{getline t < f} /^NTFY_TOKEN=/{print "NTFY_TOKEN=" t; next} 1' env.example \
+  | sudo sh -c 'umask 077; cat > /etc/backup-check/env'
+sudo grep -c '^NTFY_TOKEN=tk_' /etc/backup-check/env       # 1
+rm ~/backup-check.token && cd && rm -r ~/backup-check
+sudo systemctl daemon-reload && sudo systemctl enable --now backup-check.timer
+```
+
+To change the script later, copy the new `backup-check` to
+`/usr/local/bin/` the same way; the env file stays.
+
+**Verify**
+
+```sh
+ssh sirius 'systemctl list-timers backup-check.timer'        # next run 06:00
+ssh -t sirius 'sudo systemctl start backup-check; sudo journalctl -u backup-check -n 10'   # "all backups fresh"
+```
+
+Then make it fail on purpose, on `sirius`. Age limits of zero make every
+backup too old, and the alert must reach the phone:
+
+```sh
+sudo env MAX_H=0 ETCD_MAX_H=0 /usr/local/bin/backup-check; echo "rc=$?"
+#   three FAIL lines, rc=1, and "Backup check failed on sirius" in homelab-backups
+```
+
+Once restic runs on `sirius`, also stop its timer for a day and check that
+the morning's notification arrives.
+
+### 2.4 Every backup now: `,backup-now`
+
+The nightly jobs each run by themselves, so one that fails does not stop the
+others, and 2.3 checks them all in one place. `,backup-now`
+(`core-infra/scripts/,backup-now`) starts the same backups by hand, waits, and
+prints one pass/fail list. Run it on the laptop before anything risky:
+
+```sh
+,backup-now               # everything
+,backup-now --no-restic   # the cluster only, a few minutes
+,backup-now --check       # starts nothing: the age of every cluster backup
+```
+
+| Part | What it does |
+|---|---|
+| Databases | A CloudNativePG base backup of every `Cluster` |
+| Volumes | Longhorn's `nightly-b2`, a check that every volume has a new backup, then `nightly-system` |
+| Host files | `,backup-homelab` and `,verify-backup` over SSH, on `homelab`. Once the Immich library is on `sirius`, change the script's default `RESTIC_ON` |
+| etcd | Only its age: k3s snapshots it every 6 hours |
+
+Each run counts towards what Longhorn keeps (14 volume and 7 system backups),
+so every extra run shortens that history by a night. It is not a restore
+script: that is section 7's `homelab-restore`, written after the first full
+drill.
+
+---
+
+## 3. The pass bar
+
+A restore is done when every line passes. Each one is a command with a
+yes-or-no answer, so a script can run them all (section 7). In a drill,
+replace `*.lab` URLs with requests to the drill cluster's `internal` Gateway
+(`curl -k --resolve core.lab.ejsadiarin.com:443:<ADDRESS>` from a pod; `-k`
+because a drill has the staging certificate).
+
+| # | Check | Passes when |
+|---|---|---|
+| 1 | Platform | Every node `Ready`; `flux get kustomizations` and `flux get helmreleases -A` all `Ready` |
+| 2 | `coredb` recovered | The `coredb` cluster has a ready primary. Load the newest gateway `pg_dump` (in the restored `coregateway-backups` volume) into a scratch database on the same cluster: every table's row count in `coredb` is at least the scratch copy's, minus 1 % (rows deleted since the dump). Drop the scratch database |
+| 3 | `coredb` fresh | The recovery ended within 15 minutes of the loss (real), or of the newest WAL in B2 (drill): the `recovery` log line in the first instance |
+| 4 | Immich's database | The same check against the newest nightly dump in `library/backups`, for the asset, album and face tables |
+| 5 | Immich's library | Every original matches its stored SHA-1 ([`immich-k3s-backup-restore.md`](./immich-k3s-backup-restore.md) section 8.2). In a sample drill, every restored original does |
+| 6 | The vault | The file count under the restored `~/vault` equals the count in the restic snapshot it came from (`restic ls <id> /home/ejs/vault \| wc -l`, file lines only) |
+| 7 | Longhorn volumes | Every restored volume attached and `Healthy` (or `Degraded` on a one-node drill) |
+| 8 | Services answer | `core.lab.ejsadiarin.com` returns 200, and logging in through `/api/auth/` with the admin account works; Immich `/api/server/ping` answers `pong`; ntfy `/v1/health` is healthy; Gitea `/api/healthz` reports `pass`; coreban's Settings → Vault reports the worker running |
+| 9 | Backups resume (real only) | The section 2.3 check passes the next morning |
+
+Two independent copies of each database must agree (checks 2 and 4). That
+catches the failure that matters most: a restore that "works" but brings
+back an empty or partial database.
+
+---
+
+## 4. Path A: rebuild from Git
+
+### 4.1 Modes: real and drill
+
+| | `real` | `drill` |
+|---|---|---|
+| Machines | `sirius` and `homelab` | One separate machine, prepared as in the build guide's section 18, "The drill machine" (sizes and options; a spare laptop here). Host name `drill`; k3s `node-name: sirius`, so pins to `sirius` still match |
+| Flux path | `clusters/homelab` | `clusters/drill`: `clusters/homelab` with the patches below |
+| etcd snapshots | As in [`homelab-k3s.md`](./homelab-k3s.md) section 4 | Local only: no `etcd-s3*` lines. S3 retention prunes the whole folder, so a drill uploading to `etcd/` would delete production's snapshots |
+| `tls-san` | As production | `<DRILL_TS_IP>` only. The `k3s.lab` record is not touched |
+| API address | `k3s.lab.ejsadiarin.com`, in Cilium's `k8sServiceHost` and in `~/.kube/homelab.yaml` | `<DRILL_TS_IP>` (`100.75.182.39` for the drill laptop), never `k3s.lab`: that name is production's `sirius`. Cilium gets `k8sServiceHost: <DRILL_TS_IP>`, by `--set` in the manual install and as a `HelmRelease` patch in `clusters/drill`. The kubeconfig goes to its own file, `~/.kube/drill.yaml` (section 4's copy, with `sed "s/127.0.0.1/<DRILL_TS_IP>/"`), and every drill command runs with `KUBECONFIG=~/.kube/drill.yaml`. Check before each `flux` or `kubectl` write: `kubectl config view --minify -o jsonpath='{.clusters[0].cluster.server}'` prints `https://<DRILL_TS_IP>:6443`. `kubectl get nodes` cannot tell the two apart: the drill's node is also named `sirius` |
+| Network card | Each node's wired card, matched by Cilium's `devices: ["!enp1s0", "en+", tailscale0]` ([`homelab-k3s.md`](./homelab-k3s.md) section 5.2) | The drill laptop is on Wi-Fi, `wlp2s0`, which `en+` does not match (its wired port is `enp1s0`, the name production's list excludes). So `<DRILL_NIC>` is `wlp2s0`: Cilium gets `devices: [wlp2s0, tailscale0]`, by `--set` in the manual install and as a `HelmRelease` patch in `clusters/drill`, and section 3.1's `<NIC>` (`accept_local`, the LAN guard) is `wlp2s0`. Check it with `ip -br -4 addr` before each drill |
+| CloudNativePG | Recovers from B2, archives to the next lineage (2.2) | Recovers from B2; `plugins` removed, so nothing is archived. `coredb` with `instances: 1` |
+| Longhorn | Restores, then backs up as usual | Restores; `RecurringJob`s deleted from Git and from the restored set (4.7). The same B2 store as production, read and written by the same key: never delete a `Backup`, `BackupVolume` or `SystemBackup` there (rule 3 above) |
+| restic | Restore, then the timer resumes | Restore only. Never `backup`, `forget` or `prune` |
+| Library | All of it | A sample (4.4), or all of it on the quarterly full drill |
+| `cloudflared` | Runs | Removed: it would join the production tunnel and serve real visitors |
+| Tailnet routes | Every node advertises `172.31.255.1/32` and `.2/32` ([`homelab-k3s.md`](./homelab-k3s.md) section 13.2), once it is `Ready` | **Never.** If the drill machine carries `tag:server`, its routes would be approved at once and tailnet devices could be sent to the drill. Its `*.lab` checks run from a pod with `--resolve <name>:443:172.31.255.1` |
+| Certificates | `letsencrypt-prod` | `letsencrypt-staging`, so drills never touch production's rate limits |
+| coreban attachments | The real R2 token | A read-only R2 token: the attachment cleaner cannot delete production files |
+| coreban reminders | Sent | Not sent: a `CiliumNetworkPolicy` in `clusters/drill` denies `coreban-api` egress outside the cluster, below. The restored `coredb` holds the Web Push keys, the devices' subscriptions and the ntfy topics, and the drill has internet: its dispatcher would send every missed reminder, late, to the owner's phone |
+| CronJobs | Run | Suspended (`corefinance-worker` and anything else with outside effects) |
+| Syncthing | Runs on `sirius` | Never installed |
+| Names in DNS and Tailscale | Updated (4.9) | Unchanged |
+
+`clusters/drill/` holds the same three Kustomizations as `clusters/homelab/`,
+with Flux `patches` that make these changes. It is
+written once, next to the real one, and every drill uses it unchanged.
+
+The reminder block is one extra manifest in `clusters/drill`, not a patch.
+Allowing only in-cluster egress denies everything outside (Web Push, R2),
+and an `egressDeny`, which wins over any allow, keeps the drill's own ntfy
+out too. Attachments then fail to load in the drill, which the drill
+accepts:
+
+```yaml
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: drill-coreban-no-outside
+  namespace: coregateway
+spec:
+  endpointSelector:
+    matchLabels: {app: coreban-api}
+  egress:
+    - toEntities: [cluster]          # coredb, its pooler, the gateway's JWKS, DNS
+  egressDeny:
+    - toEndpoints:                   # the drill's ntfy: it could still reach a phone
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: ntfy
+```
+
+Check it before the drill's `coreban-api` has run for a minute:
+`hubble observe -n coregateway --from-label app=coreban-api --verdict DROPPED`
+shows the push services' and ntfy's addresses being dropped.
+
+### 4.2 Stage 0: preflight
+
+Needed in hand before anything else. From the off-site store:
+
+- the cluster age key (`cluster.agekey`);
+- restic: repository address, password, B2 key ID and key;
+- real mode only: the k3s server token is **not** needed (path A makes a new
+  cluster with a new token). Store the new one when stage 3 prints it.
+
+Access needed: GitHub (`core-infra`, a **new** fine-grained token for this
+run's bootstrap, as in [`homelab-k3s.md`](./homelab-k3s.md) section 2,
+expiring in 7 days and deleted in stage 8), the Cloudflare dashboard, the
+Tailscale admin console.
+
+The age key never goes to disk: paste it into a hidden prompt, on any machine
+with `age` (the cluster key's recipient is the first one in `core-infra`'s
+`.sops.yaml`; the second is the personal key):
+
+```sh
+printf 'Cluster age key (AGE-SECRET-KEY-1…): '; read -rs K; echo
+R=$(printf '%s\n' "$K" | age-keygen -y 2>&1); unset K
+[ "$R" = "$(grep -o 'age1[0-9a-z]*' core-infra/.sops.yaml | head -1)" ] && echo "age key matches" || echo "NO MATCH: $R"
+unset R
+RESTIC_REPOSITORY=… RESTIC_PASSWORD=… B2_ACCOUNT_ID=… B2_ACCOUNT_KEY=… \
+  restic snapshots --latest 3                        # the newest snapshots, from sirius
+```
+
+**Verify:** the key matches, and restic lists a snapshot from the last two
+days.
+
+### 4.3 Stage 1: hosts
+
+[`homelab-k3s.md`](./homelab-k3s.md) section 3.1 on each machine, Tailscale
+signed in.
+
+- **real:** the replaced machines keep their host names. In the Tailscale
+  admin console, remove the old devices of the same names first, so the new
+  ones get them.
+- **drill:** host name `drill`, its own Tailscale device. Note its tailnet
+  address as `<DRILL_TS_IP>`.
+
+**Verify:** `hostname` and `tailscale ip -4` on each machine.
+
+### 4.4 Stage 2: host data (start it first: it is the long one)
+
+On `sirius` (real) or `drill`, in `tmux`, with the restic env from stage 0:
+
+```sh
+[ "$(hostname)" = sirius ] || [ "$(hostname)" = drill ] || echo "STOP: wrong machine"
+SNAP=$(sudo -E restic snapshots --host sirius --latest 1 --json | jq -r '.[0].short_id')
+sudo -E restic restore "$SNAP" --target / --include /home/ejs/vault --verify
+sudo -E restic restore "$SNAP" --target / --include /home/ejs/services/immich --verify   # real, and full drills
+```
+
+Sample drill instead of the whole library: restore the six `.immich` markers,
+`backups/`, and one year of originals:
+
+```sh
+L=/home/ejs/services/immich/library
+sudo -E restic restore "$SNAP" --target / --verify \
+  --include "$L/backups" --include "$L/library/admin/2024" \
+  $(for d in library upload profile thumbs encoded-video backups; do echo --include "$L/$d/.immich"; done)
+```
+
+Until the restic snapshot was taken on `sirius` (before the Immich move),
+use `--host homelab`.
+
+The vault, by mode:
+
+- **real:** skip the restic restore of `~/vault` when the laptop or `homelab`
+  has a good copy. Install Syncthing ([`homelab-k3s.md`](./homelab-k3s.md)
+  section 3.2 step 1) and let it fill the folder; on `homelab`, switch the
+  folder to **Send & Receive** until `sirius` is **Up to Date**, then back to
+  **Receive Only**. Restore from restic only when no device has a good copy,
+  and before Syncthing starts, so the two never merge.
+- **drill:** restic only. No Syncthing, ever. The restored vault stays on
+  `drill`.
+
+**Verify:** pass bar check 6 (drill, or a restic restore), and
+`find <library> -maxdepth 2 -name .immich | wc -l` is 6.
+
+### 4.5 Stage 3: cluster
+
+[`homelab-k3s.md`](./homelab-k3s.md) sections 4, 5 and 6, with the mode's
+`config.yaml` (4.1). Real mode joins `homelab` as an agent; a drill has one
+node. In real mode, store the new server token in the off-site store as
+soon as section 4 prints it.
+
+**Verify:** the Verify blocks of sections 4, 5 and 6 (a drill skips the second
+CoreDNS replica and section 6).
+
+### 4.6 Stage 4: Flux, with storage held back
+
+Apps must not create volumes before Longhorn restores the old ones (4.7).
+`apps` waits for `infra-configs`, which takes minutes, so suspend it
+straight after bootstrap:
+
+```sh
+# drill: export KUBECONFIG=~/.kube/drill.yaml, and check it first (4.1, "API address")
+kubectl create namespace flux-system
+printf 'Cluster age key: '; read -rs K; echo
+printf '%s\n' "$K" | kubectl -n flux-system create secret generic sops-age --from-file=age.agekey=/dev/stdin; unset K
+printf 'GitHub token: '; read -rs GITHUB_TOKEN; echo; export GITHUB_TOKEN
+flux bootstrap github --owner=ejsadiarin --repository=core-infra --personal \
+  --branch=main --path=clusters/homelab                      # drill: clusters/drill
+flux suspend kustomization apps
+unset GITHUB_TOKEN                                           # delete it on GitHub too
+```
+
+**Verify**
+
+```sh
+flux get kustomizations                     # infra-controllers, infra-configs Ready; apps suspended
+kubectl get pvc -A                          # only victoria-metrics-k8s-stack's, in monitoring
+```
+
+Those new monitoring claims are expected: the restore skips them and they
+start empty. Any other Longhorn claim here was created too early.
+Find its claim, delete the claim and the volume (they are new and empty),
+and check again.
+
+### 4.7 Stage 5: Longhorn data
+
+A system restore brings back every Longhorn volume with its PV and PVC, each
+**from the volume backup that was newest when that system backup was
+made**, not from the newest in B2 (measured on 1.13.1, 2026-12-23: a system
+backup from before a volume's last backup restored the older one). Nightly
+that is the same thing, because `nightly-system` (03:15) runs after
+`nightly-b2` (02:30). To restore something newer, take a system backup
+after the volume backup first (`SystemBackup` with `volumeBackupPolicy:
+if-not-present`), or restore that volume alone from its backup in the
+Longhorn UI. Longhorn never restores over a volume that already exists.
+
+PVCs need their namespaces. The restore also brings back the
+`RecurringJob`s, which on a drill would back up into production's store as
+soon as their time comes (in the 2026-12-23 drill, within the hour). The
+loop deletes them while the restore runs, and once more at the end:
+
+```sh
+kubectl -n longhorn-system get systembackup                   # newest Ready one: <SB>
+for ns in coregateway ntfy immich; do kubectl create namespace "$ns" --dry-run=client -o yaml | kubectl apply -f -; done
+R=restore-$(date +%Y%m%d)
+kubectl apply -f - <<EOF
+apiVersion: longhorn.io/v1beta2
+kind: SystemRestore
+metadata: {name: $R, namespace: longhorn-system}
+spec: {systemBackup: <SB>}
+EOF
+for i in $(seq 1 60); do
+  kubectl -n longhorn-system delete recurringjobs.longhorn.io --all --ignore-not-found   # drill only
+  st=$(kubectl -n longhorn-system get systemrestore "$R" -o jsonpath='{.status.state}')
+  echo "$(date +%T) $st"
+  if [ "$st" = Completed ] || [ "$st" = Error ]; then break; fi
+  sleep 10
+done
+kubectl -n longhorn-system delete recurringjobs.longhorn.io --all --ignore-not-found     # drill only
+```
+
+In real mode leave out the two `delete` lines: production needs its jobs.
+Flux adopts the namespaces when `apps` resumes.
+
+Check which backup each volume came from:
+`kubectl -n longhorn-system get volumes.longhorn.io -o custom-columns=NAME:.metadata.name,FROM:.spec.fromBackup`.
+
+**Verify**
+
+```sh
+kubectl get pvc -A                 # ntfy-data, coregateway-backups, gitea-data, the ML cache: Bound
+kubectl -n longhorn-system get volumes.longhorn.io    # all present; detached until their pods start
+kubectl -n longhorn-system get recurringjobs.longhorn.io   # drill: No resources found
+```
+
+### 4.8 Stage 6: databases and apps
+
+**real:** first move each database's write side to the next lineage
+(2.2): under `plugins`, `serverName: coredb-g<n+1>`,
+`immich-database-g<n+1>` and `gitea-db-g<n+1>`. Commit and push. Then:
+
+```sh
+flux resume kustomization apps
+kubectl -n coregateway get cluster coredb -w           # recovers from B2, then "Cluster in healthy state"
+kubectl -n immich get cluster immich-database -w       # the same
+kubectl -n gitea get cluster gitea-db -w               # the same
+```
+
+The databases recover by themselves, because Git holds them in recovery
+form (2.2). Immich binds its static volume to the library restored in stage
+2; `coreban-journal` and the vault worker find the vault there.
+
+**Verify:** pass bar checks 2, 3, 4 and 7.
+
+### 4.9 Stage 7: names (real only)
+
+| What | Change |
+|---|---|
+| `k3s.lab` | `A` record to the new `<SIRIUS_TS_IP>` |
+| `*.lab` | Nothing in DNS: the address is fixed in Git. On each node, once it is `Ready`, [`homelab-k3s.md`](./homelab-k3s.md) section 13.2's `tailscale set --advertise-routes` |
+| Section 3.1's LAN rule | If a node's LAN address changed, update the `cluster` set in `/etc/k3s-lan-guard.nft` on every node |
+| `*.ejsadiarin.com` | Nothing: `cloudflared` reconnects to the same tunnel with the credentials in Git |
+| Phone and laptop | Nothing: the names are the same |
+
+**Verify:** `dig +short k3s.lab.ejsadiarin.com` returns the new address; from a laptop on the tailnet, `curl -sI https://immich.lab.ejsadiarin.com` answers ([`homelab-k3s.md`](./homelab-k3s.md) section 13.2's checks).
+
+### 4.10 Stage 8: verify, then finish
+
+Run the whole pass bar (section 3).
+
+**real**, once it passes:
+
+1. The database lineages (2.2): set each database's read side
+   (`externalClusters…serverName`) to the lineage its write side has used
+   since stage 6. Commit.
+2. The restic timer on `sirius` ([`homelab-k3s.md`](./homelab-k3s.md)
+   section 3.2 step 2) and the daily check (2.3). One manual run of each.
+3. The run log.
+
+**drill**, once it passes, or when it is abandoned:
+
+1. The run log, with each stage's time.
+2. Tear down: delete the VM or wipe the machine. The homelab's drill laptop
+   has other systems on its disk, so it is not wiped: remove k3s and what
+   the drill restored instead, and keep the machine for the next drill:
+
+   k3s's uninstaller quits early, printing `Additional k3s services
+   installed, skipping uninstall of k3s` and exiting `0`, when any other
+   `/etc/systemd/system/k3s*.service` exists. Section 3.1's
+   `k3s-lan-guard.service` is one, so move it aside first and put it back
+   afterwards (the next drill reuses it). Keep the uninstaller's output on
+   screen, and check by the paths, not by its exit code:
+
+   ```sh
+   [ "$(hostname)" = drill ] || echo "STOP: this is not drill"
+   sudo systemctl disable --now k3s-lan-guard
+   sudo mv /etc/systemd/system/k3s-lan-guard.service /root/
+   sudo /usr/local/bin/k3s-uninstall.sh 2>&1 | tail -5   # no "skipping uninstall" line
+   sudo mv /root/k3s-lan-guard.service /etc/systemd/system/
+   sudo systemctl daemon-reload && sudo systemctl enable k3s-lan-guard
+   sudo rm -rf /var/lib/longhorn               # the restored volumes' replicas
+   sudo rm -f /etc/cni/net.d/05-cilium.conflist /opt/cni/bin/cilium-cni   # Cilium's CNI files
+   sudo rm -rf /home/ejs/vault /home/ejs/services   # a full drill's restore, if any: the journal is in it
+   for d in /etc/rancher/k3s /var/lib/rancher/k3s /var/lib/kubelet /usr/local/bin/k3s \
+            /var/lib/longhorn /home/ejs/vault /home/ejs/services; do
+     [ -e "$d" ] && echo "STILL THERE: $d" || echo "gone: $d"
+   done                                        # seven "gone" lines
+   sudo reboot                                 # clears Cilium's interfaces and firewall rules
+   ```
+
+   The uninstaller removes `/var/lib/rancher/k3s` and `/etc/rancher/k3s`,
+   not their parent folders, which may stay. If it skipped anyway, finish by
+   hand as on 2026-12-23: `sudo /usr/local/bin/k3s-killall.sh`, then
+   `rm -rf` the four k3s paths above and `/usr/local/bin/k3s-killall.sh`,
+   `/etc/systemd/system/k3s.service.env`, and the `kubectl` and `crictl`
+   links in `/usr/local/bin`.
+
+   Then remove `~/.kube/drill.yaml` on the laptop, the deploy key bootstrap
+   added to `core-infra` (GitHub → Settings → Deploy keys), the GitHub
+   token, and the `drill` device in Tailscale.
+
+---
+
+## 5. Path B: `sirius` lost, `homelab` alive
+
+The fast path when only the server died: the cluster comes back as it was,
+from the newest etcd snapshot, and `homelab`'s running pods never stop.
+`sirius`'s disk held the library, the vault, the Immich database and
+`coredb`'s primary, so those come back with path A's data steps.
+
+### 5.1 Restore etcd onto a new `sirius`
+
+A new machine takes `sirius`'s place, with the same node name.
+
+1. **The machine.** Debian, host name `sirius`,
+   [`homelab-k3s.md`](./homelab-k3s.md) section 3.1. In the Tailscale admin
+   console, remove the old `sirius` device first, so the new one gets the
+   name. Note its new tailnet address: the new `<SIRIUS_TS_IP>`. Don't
+   advertise its tailnet routes yet: `homelab` serves `*.lab` meanwhile.
+   Run [`homelab-k3s.md`](./homelab-k3s.md) section 13.2 once the node is
+   `Ready`. If its LAN address changed, update the `cluster` set in
+   `/etc/k3s-lan-guard.nft` on `homelab` too.
+2. **Start the slow part now:** stage 2 of path A (4.4), real mode.
+3. **The API record.** In Cloudflare, point `k3s.lab` at the new
+   `<SIRIUS_TS_IP>`. Nothing else needs the address: `homelab`, Cilium and
+   the laptop all use the name.
+4. **The config.** Put `config.yaml` from the off-site store at
+   `/etc/rancher/k3s/config.yaml` (mode `0600`). Change `<SIRIUS_TS_IP>` and
+   `<SIRIUS_IP>` under `tls-san` if they changed, and add the server token
+   from the off-site store, which decrypts the snapshot:
+
+   ```yaml
+   token: <server token from the off-site store>   # must be the original value
+   ```
+
+5. **Find the snapshot.** In the Backblaze web UI, bucket
+   `<B2_CLUSTER_BUCKET>`, folder `etcd/`: the newest file name. Only the name
+   is needed: k3s downloads it with the S3 settings in `config.yaml`.
+6. **Restore:**
+
+   ```sh
+   [ "$(hostname)" = sirius ] || echo "STOP: this is not sirius"
+   # INSTALL_K3S_VERSION: the version that took the snapshot
+   curl -sfL https://get.k3s.io | INSTALL_K3S_VERSION='v1.36.8+k3s1' \
+     INSTALL_K3S_SKIP_START=true sh -s - server
+   sudo k3s server --cluster-reset --cluster-reset-restore-path=<snapshot file name>
+   #   ends with: "Managed etcd cluster membership has been reset, restart without --cluster-reset flag now."
+   sudo systemctl start k3s
+   ```
+
+   `--cluster-reset` runs once: k3s leaves a `reset-flag` file that stops a
+   second reset by accident, and removes it on the next normal start.
+7. **Old node records.** On the laptop, whose kubeconfig still works (the
+   cluster's certificate authority comes back from the snapshot):
+   `kubectl get nodes`. If `sirius` logs "Node password rejected"
+   (`journalctl -u k3s`), its old record came back with the snapshot:
+   `kubectl -n kube-system delete secret sirius.node-password.k3s`, then
+   `sudo systemctl restart k3s`.
+
+**Verify**
+
+```sh
+kubectl get nodes                                   # sirius Ready
+sudo k3s etcd-snapshot save && sudo k3s etcd-snapshot ls   # snapshots work again
+flux get kustomizations                             # all Ready, after a few minutes
+```
+
+### 5.2 Bring back what was on `sirius`'s disk
+
+1. **`homelab` reconnects by itself.** Its `config.yaml` names
+   `k3s.lab.ejsadiarin.com`, and the token is the same. If it is still
+   `NotReady` after five minutes: `sudo systemctl restart k3s-agent` on
+   `homelab`.
+2. **The vault:** as stage 2 of path A says for real mode (4.4). Keep the
+   vault worker and `coreban-journal` scaled to 0 until the folder is **Up to
+   Date**: an almost empty vault folder archives pages
+   ([`coreban-vault.md`](./coreban-vault.md) section 6.4).
+3. **Immich:** [`immich-k3s-backup-restore.md`](./immich-k3s-backup-restore.md)
+   section 6.4 steps 4–6. The library came back in step 2.
+4. **`coredb`.** Its `homelab` instance survived, and the operator promotes
+   it. The `sirius` instance's volume pointed at the old disk: delete that
+   instance's PVC and pod, and CloudNativePG clones a new replica from the
+   primary. Then move the primary back
+   ([`homelab-k3s.md`](./homelab-k3s.md) section 15.8).
+5. **Longhorn** rebuilds `sirius`'s replicas from `homelab`'s copies. Every
+   volume returns to **Healthy**. If **Node → sirius** shows the old disk as
+   missing, remove it and add `/var/lib/longhorn` again.
+6. **The restic timer and the daily check** on `sirius` (4.10 real, step 2).
+
+**Verify:** the pass bar (section 3).
+
+---
+
+## 6. `homelab` lost
+
+`sirius` and the control plane are up, and `homelab`'s pods are rescheduled
+onto `sirius` within about five minutes. Nothing irreplaceable is on
+`homelab` once Immich, the vault and restic have moved to `sirius`. Until
+they have, use [`immich-k3s-backup-restore.md`](./immich-k3s-backup-restore.md)
+section 6.4.
+
+1. Replace the machine: Debian, host name `homelab`,
+   [`homelab-k3s.md`](./homelab-k3s.md) section 3.1.
+2. Clear the old node record, then rejoin with
+   [`homelab-k3s.md`](./homelab-k3s.md) section 6:
+
+   ```sh
+   kubectl delete node homelab
+   kubectl -n kube-system delete secret homelab.node-password.k3s --ignore-not-found
+   ```
+
+3. `coredb`: delete the `homelab` instance's PVC and pod; CloudNativePG
+   clones a new replica there.
+4. Longhorn rebuilds the second replica of each volume by itself.
+5. Syncthing on the new `homelab`: add it back as a **Receive Only** copy
+   with versioning ([`homelab-k3s.md`](./homelab-k3s.md) section 3.2 step 4).
+
+**Verify:** every node `Ready`, every Longhorn volume `Healthy`, and
+`kubectl cnpg status coredb -n coregateway` shows two instances streaming.
+
+---
+
+## 7. Automation
+
+Section 4 is written as stages so that one command can run it. The script,
+`core-infra/scripts/restore/homelab-restore`:
+
+```sh
+homelab-restore --mode real|drill [--from <stage>] [--to <stage>]
+```
+
+| Rule | Why |
+|---|---|
+| One function per stage (0–8), each ending in that stage's **Verify** | A stage that does not verify stops the run |
+| Writes `~/restore-state`; `--from` defaults to the first unfinished stage | A failed run resumes instead of starting over |
+| Refuses to run if the host name does not fit the mode | The guard, enforced |
+| Reads secrets from the off-site store's CLI or from environment variables, never from files in the repo | Nothing secret on disk that a drill could leave behind |
+| Drill mode exits non-zero if any pass bar line fails, and prints the run log entry | A scheduled drill can alert on its own result |
+| Real mode pauses before stage 7 (names) and asks | The one step a person must see |
+
+Stages 0–2 run on the target machines over SSH; stages 3–8 run from the
+laptop with `kubectl` and `flux`. The pass bar (section 3) is a second
+script, `homelab-verify`, that stage 8 calls and that also runs on its own
+against production.
+
+**Write it after the first manual drill, not before.** The first drill,
+done by hand from this document, finds what the document gets wrong; the
+script then encodes the corrected steps. Each later drill runs the script,
+and a monthly timer can start one (section 8).
+
+---
+
+## 8. Drill schedule
+
+| When | What | Library | Proves |
+|---|---|---|---|
+| Once, at build step 4 | The platform drill: path A stages 0, 1 and 3–5 in drill mode, with one test volume (the build guide's 10.2 probe, backed up and kept) | None | The keys, Git and Flux rebuild the platform, and Longhorn restores a volume with its claim |
+| Once, at build step 8 | The first full drill: all of path A, drill mode | Sample | Everything below, the first time |
+| Monthly | Path A, drill mode, on a separate cluster | Sample (4.4) | Git, the keys, every database, every volume, the vault: the whole procedure |
+| Quarterly | The same | All of it | The library restore and its time, for real |
+| Yearly | [`immich-restore-drill.md`](./immich-restore-drill.md), Compose, no cluster | All of it | The way out of Kubernetes still works |
+| After every major change | The monthly drill | Sample | The change did not break restores |
+
+Until a drill passes, nothing about the cluster can be called backed up.
+The platform drill runs before any service moves in; the full drill once
+the databases, the library and the vault are in place (build guide, order
+of work steps 4 and 8).
+
+---
+
+## 9. Troubleshooting
+
+| Symptom | Likely cause | Fix |
+|---|---|---|
+| `SystemRestore` stuck or a volume missing | A volume with the same name already existed, or one was attached | 4.6's check: delete the early claim and volume, then restore again |
+| A restored volume holds older data than its newest backup | The system backup was made before that backup: the restore uses the backups that were newest then (4.7) | Delete the restored claim, PV and Longhorn volume (never a `Backup`), then restore a newer system backup, or that one volume from its backup in the UI |
+| `k3s-uninstall.sh` exits `0` but k3s's files stay | Another `k3s*.service` exists (the LAN guard), so it printed "skipping uninstall" and quit | 4.10: move the guard unit aside first, or finish by hand as 4.10 says |
+| A drill's Cilium cannot reach the API, or pods have no internet | Cilium was given `k3s.lab` or production's `devices` | 4.1, "API address" and "Network card": `clusters/drill` sets both; the manual install needs the same two `--set`s |
+| PVC restore fails: namespace not found | The namespace did not exist before `SystemRestore` | 4.7 creates them; restore again |
+| A HelmRelease fails with "exists and cannot be imported" on a PVC | A chart's own claim (Grafana, ML cache) came back without Helm's ownership | That data rebuilds itself: delete the claim and reconcile the release |
+| A database recovery fails: "Expected empty archive" | The write side's lineage already has files | 4.8: move the write side to the next lineage. In a drill, `plugins` was not removed |
+| A database recovery finds no backup | The read-side `serverName` is not the lineage in the bucket | Look in the bucket: `cnpg/<db>/<serverName>/base/` |
+| Pass bar check 2 or 4 fails | The recovered database is behind or partial | Compare its recovery end time with the newest WAL in B2; recover again with an explicit target |
+| Production's `*.lab` answers from the drill, or stalls, during a drill | The drill machine advertised the tailnet routes | On the drill: `sudo tailscale set --advertise-routes=` at once; check `tailscale debug prefs \| jq .AdvertiseRoutes` is `null` |
+| `cloudflared` running in a drill | The overlay did not remove it | Delete the namespace at once: it is serving production traffic |
+| `homelab` logs "Node password rejected" | Old node record still exists | Section 6 step 2 |
+
+---
+
+## Run log
+
+| Date | Mode | Path | Result | Time | Notes |
+|---|---|---|---|---|---|
+| 2026-12-22/23 | drill (platform: section 8, first row) | A, stages 0, 1, 3–5 | **PASS** | Stage 0 19:25, stage 1 19:33, stage 3 01:20 (k3s, Cilium, CoreDNS, connectivity test: about 30 min of work; the rest was waiting), stage 4 about 01:30, stage 5 01:56; second restore 02:17 | Spare laptop `drill`, Ubuntu 26.04, dual-boot, on Wi-Fi (`wlp2s0`). Connectivity 80/80. Flux `clusters/drill`: 0 `RecurringJob`s, no `cloudflared`, staging certificate. First restore (system backup of 2026-12-22 03:15) gave the `probe` backup of 2026-12-20: a system restore uses the volume backups newest *when the system backup was made* (4.7 corrected). A fresh `test-b2` (02:06) and system backup (02:10) restored the marker written 2026-12-22T09:09:15Z intact. Found and fixed: Cilium's `devices` and API name do not fit a drill (4.1); `allow-recurring-job-while-volume-detached` was off, so idle volumes were never backed up (build guide 10.2); deleting a `Backup` on a drill deletes it in B2 (rule 3) |
