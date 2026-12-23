@@ -12,6 +12,8 @@ The homelab: a k3s cluster run by Flux from this repository, and the Docker Comp
 | `scripts/` | `,core-status` (CORE at a glance), `,backup-now` (every backup, by hand), `backup-check` (daily, on `sirius`) |
 | Top-level folders (`immich/`, `gitea/`, `ntfy/`, …) | Compose services. The live copy is `~/services` on `homelab`: don't pull, clean or edit it without asking |
 
+Checkouts: `orion` (admin access, the secrets key) and `homelab` (`~/personal/core-infra`; its cluster access is `core-dev`, read-only, for deploying CORE). Work on the platform from `orion`.
+
 The guides are still in the coregateway repository (`~/personal/coregateway/docs/deploy/`, main file `homelab-k3s.md`) until they move to `docs/` here. CORE's code lives there too. How to deploy and watch CORE: its `docs/runbooks/core-on-k3s.md`.
 
 ## Rules

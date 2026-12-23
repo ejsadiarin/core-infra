@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# CORE on the cluster at a glance. Read-only. Run it on the laptop.
+# CORE on the cluster at a glance. Read-only. Run it on orion or homelab.
 #
 #   ,core-status           Flux, versions, pods, database, warnings, addresses
 #   ,core-status <app>     that app: its pods, events, last errors and log lines
