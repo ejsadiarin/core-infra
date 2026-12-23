@@ -9,7 +9,8 @@ that can destroy data starts with a hostname guard. Run `hostname` whenever
 you're unsure which machine you're on. **Agents: read [For agents](#for-agents-running-this-procedure)
 before running anything.**
 
-Related runbooks (in `~/personal/coregateway/docs/deploy/`). This document
+Related runbooks: the first in [`docs/`](docs/), the second in
+[`docs/archive/`](docs/archive/), the rest in coregateway's `docs/deploy/`. This document
 uses their commands and links to them for the details:
 
 | Runbook | Used for |
@@ -31,7 +32,7 @@ uses their commands and links to them for the details:
 - [5. Phase 3: freeze `homelab` and take the final backup](#5-phase-3-freeze-homelab-and-take-the-final-backup)
 - [6. Phase 4: final restore pass](#6-phase-4-final-restore-pass)
 - [7. Phase 5: bring the services up](#7-phase-5-bring-the-services-up)
-- [8. Phase 6: cut over](#8-phase-6-cut-over)
+- [8. Phase 6: cut over](#8-phase-6-cut-over-cloudflare-dns)
 - [9. Phase 7: verify](#9-phase-7-verify)
 - [10. Rollback](#10-rollback)
 - [11. After the move](#11-after-the-move)

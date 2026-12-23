@@ -1,10 +1,10 @@
 # Outer ring: downstreams accept ingress ONLY from the gateway identity.
 # The internal JWT stays the second (user-delegation) layer.
-# Labels and ports match docs/deploy/homelab-k3s.md section 15; copy once
+# Labels and ports match docs/homelab-k3s.md section 15; copy once
 # per downstream (corefinance-api 6969, coredraw-api 6971, coreban-api 6972)
 # with its own endpointSelector. Apply with `kubectl apply --dry-run=server`
 # first; verify a direct pod-to-corefinance curl drops while gateway traffic
-# flows (deploy/README.md section 3). Section 15.7 of the homelab guide has
+# flows (docs/templates/README.md section 2). Section 15.7 of the homelab guide has
 # the policy the gateway and web pods need once any policy selects them.
 apiVersion: "cilium.io/v2"
 kind: CiliumNetworkPolicy

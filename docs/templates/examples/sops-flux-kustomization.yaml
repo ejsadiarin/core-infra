@@ -1,6 +1,6 @@
 # The Flux Kustomization that applies core-infra/apps (including
 # apps/coregateway) and decrypts its `*.sops.yaml` Secrets at reconcile
-# time. docs/deploy/homelab-k3s.md section 8.3 defines it, alongside the
+# time. docs/homelab-k3s.md section 8.3 defines it, alongside the
 # two infrastructure Kustomizations, which decrypt the same way. Shown here
 # for the decryption stanza; don't apply this file as-is.
 apiVersion: kustomize.toolkit.fluxcd.io/v1

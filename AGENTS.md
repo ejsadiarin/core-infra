@@ -9,12 +9,13 @@ The homelab: a k3s cluster run by Flux from this repository, and the Docker Comp
 | `clusters/homelab` | Flux entry points. `clusters/drill` is the restore drill's copy |
 | `infrastructure/` | Platform: Cilium, CoreDNS, cert-manager, Longhorn, CloudNativePG, Gateways |
 | `apps/` | What runs on the cluster. `apps/coregateway` is CORE |
-| `scripts/` | `,core-status` (CORE at a glance), `,backup-now` (every backup, by hand), `backup-check` (daily, on `sirius`) |
+| `docs/` | The guides (start at `README.md`). `docs/templates` holds manifests not applied yet; `docs/archive`, what is no longer used |
+| `scripts/` | `,core-status` (CORE at a glance), `,backup-now` (every backup, by hand), `backup-check` (daily, on `sirius`), `check-docs` (every link in the docs: run it after editing them) |
 | Top-level folders (`immich/`, `gitea/`, `ntfy/`, …) | Compose services. The live copy is `~/services` on `homelab`: don't pull, clean or edit it without asking |
 
 Checkouts: `orion` (admin access, the secrets key) and `homelab` (`~/personal/core-infra`; its cluster access is `core-dev`, read-only, for deploying CORE). Work on the platform from `orion`.
 
-The guides are still in the coregateway repository (`~/personal/coregateway/docs/deploy/`, main file `homelab-k3s.md`) until they move to `docs/` here. CORE's code lives there too. How to deploy and watch CORE: its `docs/runbooks/core-on-k3s.md`.
+`docs/homelab-k3s.md` is the build guide and the plan for the migration ("Order of work"); its section numbers are used in scripts, manifests and notes, so don't renumber it. `docs/homelab-backup-restore.md` is for backups and drills. CORE's code and its own docs are in the coregateway repository; how to deploy and watch CORE: its `docs/runbooks/core-on-k3s.md`.
 
 ## Rules
 

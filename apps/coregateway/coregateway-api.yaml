@@ -1,3 +1,13 @@
+# The signing key is mounted as a file, not set as an env var: a process's
+# environment is readable through /proc/1/environ and shows up in crash dumps.
+# The Secret always holds all four keys; an empty prev_* means no rotation is
+# under way. The gateway reads the key only at boot, so Reloader restarts it
+# when the Secret changes.
+#
+# runAsUser and fsGroup must match the image's fixed IDs
+# (Dockerfile.coregateway-api). fsGroup makes the mounted key's group 10001, so
+# mode 0440 is readable; without it the files are root:root and the gateway
+# can't start. More: coregateway docs/deploy/gateway-signing-key.md
 apiVersion: apps/v1
 kind: Deployment
 metadata:

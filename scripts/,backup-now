@@ -16,7 +16,7 @@
 #
 # A run counts towards what Longhorn keeps (14 volume, 7 system backups), so
 # each extra run shortens that history by a night.
-# Guide: coregateway docs/deploy/homelab-backup-restore.md section 2.4.
+# Guide: docs/homelab-backup-restore.md section 2.4.
 set -uo pipefail
 
 API=https://k3s.lab.ejsadiarin.com:6443

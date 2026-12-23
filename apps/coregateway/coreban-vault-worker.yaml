@@ -1,4 +1,32 @@
-# Why it is shaped this way: coregateway deploy/coreban-vault-worker.yaml
+# coreban-vault-worker on k3s (coreban#60, coreban ADR-0009): keeps one
+# admin's pages as Markdown files, both ways, in a folder on one node's
+# disk, which Syncthing on that node carries to other devices.
+#
+# The runbook, with the steps and sync intervals: coregateway
+# docs/deploy/coreban-vault.md.
+#
+# The same image as coreban-api, run with `vault`, reading the same Secret
+# (the S3_* settings; it needs no JWT settings). Its DATABASE_URL is the
+# Secret's DATABASE_DIRECT_URL, straight to the primary: the worker's lock
+# is a session advisory lock, which a transaction-mode pooler (PgBouncer,
+# which coreban-api's DATABASE_URL goes through) would break.
+#
+# The folder lives on one node, so:
+# - the pod is pinned to that node (the hostname below);
+# - the folder is a hostPath of type Directory: the pod waits rather than
+#   create an empty folder (an empty folder would look like a vault whose
+#   files were all deleted; the worker refuses to archive pages for that
+#   and writes them again instead);
+# - it runs as the folder's owner, 1000:1000. fsGroup doesn't change a
+#   hostPath's ownership, so the uid and gid must match the folder's;
+# - one replica, replaced with Recreate, so two never write at once. The
+#   worker also holds a Postgres advisory lock: a second one only waits.
+#   The lock is per database, not per folder: stop any other worker (the
+#   Compose one) before this one starts (coreban-vault.md section 6.2).
+#
+# It serves nothing, so it needs no Service. Its network policy needs egress
+# to the coredb cluster's pods (not the pooler's) and the attachment bucket
+# (docs/homelab-k3s.md section 15.7).
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -19,7 +47,7 @@ spec:
         app: coreban-vault-worker
     spec:
       nodeSelector:
-        kubernetes.io/hostname: sirius   # the node with ~/vault (docs/deploy/homelab-k3s.md section 3.2)
+        kubernetes.io/hostname: sirius   # the node with ~/vault (docs/homelab-k3s.md section 3.2)
       securityContext:
         runAsUser: 1000
         runAsGroup: 1000

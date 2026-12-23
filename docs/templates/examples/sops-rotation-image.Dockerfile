@@ -1,6 +1,6 @@
 # Image for the sops rotation jobs. Build and push once, then pin by digest
-# in deploy/sops-rotation-cronjob.yaml:
-#   docker build -f deploy/examples/sops-rotation-image.Dockerfile -t <registry>/jwt-rotation:0.1.0 .
+# in docs/templates/sops-rotation-cronjob.yaml:
+#   docker build -f docs/templates/examples/sops-rotation-image.Dockerfile -t <registry>/jwt-rotation:0.1.0 .
 #
 # yq must be >= 4.30 (load_str, strenv). Alpine's `yq` package is
 # mikefarah/yq; check with `yq --version` before pinning the digest.

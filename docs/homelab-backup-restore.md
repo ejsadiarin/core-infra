@@ -13,8 +13,8 @@ that can destroy data starts with a hostname guard. **Agents: read
 |---|---|
 | [`homelab-k3s.md`](./homelab-k3s.md) | Building the cluster. Sections 3–9 are reused here as stages |
 | [`immich-k3s-backup-restore.md`](./immich-k3s-backup-restore.md) | Immich in depth: database recovery (6.2), library restore (6.3), checks (8) |
-| [`coredb-backup-restore.md`](./coredb-backup-restore.md) | The gateway's own `pg_dump` files |
-| [`coreban-vault.md`](./coreban-vault.md) | The vault worker. **Its rule for agents applies here too** |
+| [`coredb-backup-restore.md`](https://github.com/ejsadiarin/coregateway/blob/main/docs/deploy/coredb-backup-restore.md) | The gateway's own `pg_dump` files |
+| [`coreban-vault.md`](https://github.com/ejsadiarin/coregateway/blob/main/docs/deploy/coreban-vault.md) | The vault worker. **Its rule for agents applies here too** |
 | [`immich-restore-drill.md`](./immich-restore-drill.md) | The Compose-era drill, and the restic timer (section 12) |
 
 - [For agents running this procedure](#for-agents-running-this-procedure)
@@ -74,7 +74,7 @@ that can destroy data starts with a hostname guard. **Agents: read
 | Databases, second copy | Logical dumps | The gateway's `pg_dump`; Immich's nightly dump | Longhorn volume `coregateway-backups`; `library/backups` | Nightly | 3; 14 | A day |
 | Volumes | Every Longhorn volume (ntfy, gateway dumps, Gitea, Grafana, ML cache) | Longhorn backups | `…/longhorn` | 02:30 | 14 | A day |
 | Volume records | Longhorn's PVs, PVCs, volumes, recurring jobs | Longhorn system backup | `…/longhorn` | 03:15 | 7 | A day |
-| Feed attachments | Images and videos in coreban's Feed | **None yet**: R2 holds the only copy ([`coreban-attachments.md`](./coreban-attachments.md) section 10) | – | – | – | Everything in the bucket |
+| Feed attachments | Images and videos in coreban's Feed | **None yet**: R2 holds the only copy ([`coreban-attachments.md`](https://github.com/ejsadiarin/coregateway/blob/main/docs/deploy/coreban-attachments.md) section 10) | – | – | – | Everything in the bucket |
 | Host files on `sirius` | Immich library, `~/vault` | restic (`,backup-homelab`) | The restic bucket | 03:00 | Until pruned | A day (the phone keeps new photos) |
 | Cluster state | Every Kubernetes object | k3s etcd snapshots | `…/etcd` | Every 6 h | 7 days | 6 hours; used by path B only |
 
@@ -736,7 +736,7 @@ flux get kustomizations                             # all Ready, after a few min
 2. **The vault:** as stage 2 of path A says for real mode (4.4). Keep the
    vault worker and `coreban-journal` scaled to 0 until the folder is **Up to
    Date**: an almost empty vault folder archives pages
-   ([`coreban-vault.md`](./coreban-vault.md) section 6.4).
+   ([`coreban-vault.md`](https://github.com/ejsadiarin/coregateway/blob/main/docs/deploy/coreban-vault.md) section 6.4).
 3. **Immich:** [`immich-k3s-backup-restore.md`](./immich-k3s-backup-restore.md)
    section 6.4 steps 4–6. The library came back in step 2.
 4. **`coredb`.** Its `homelab` instance survived, and the operator promotes

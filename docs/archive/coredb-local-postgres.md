@@ -1,13 +1,20 @@
-# coredb: the local Postgres
+# coredb: the local Postgres (archived)
+
+> **Archived.** This is the Compose database on `homelab`, stopped since
+> 2026-12-23. Production is `coredb` in the cluster
+> ([build guide](../homelab-k3s.md) section 15.8). The data stays in
+> `~/services/coregateway/pgdata`, and this page stays correct for going back,
+> until the first full restore drill passes. Commands run from a coregateway
+> checkout.
 
 Since 2026-11-30 the shared database `coredb` (every service's schema) runs
 in the compose stack's own `postgres` service on the homelab instead of on
-Neon ([ADR-0010](../adr/0010-shared-database-runs-on-the-homelab.md)). This
+Neon ([ADR-0010](https://github.com/ejsadiarin/coregateway/blob/main/docs/adr/0010-shared-database-runs-on-the-homelab.md)). This
 runbook covers how it is set up, how to rebuild it from nothing, how to
 check that a backup restores, and how to go back to Neon.
 
 Taking and restoring backups is in
-[`coredb-backup-restore.md`](./coredb-backup-restore.md); the gateway's
+[`coredb-backup-restore.md`](https://github.com/ejsadiarin/coregateway/blob/main/docs/deploy/coredb-backup-restore.md); the gateway's
 nightly backup did not change.
 
 - [1. What runs, and where](#1-what-runs-and-where)
@@ -33,7 +40,7 @@ nightly backup did not change.
 | Name | `coredb` on the compose network (an alias of the service) |
 | Owner | `neondb_owner`, a superuser, kept from Neon so the dumps and every repo's `bootstrap.sql` work unchanged |
 | Runtime roles | `coregateway_role`, `corefinance_role`, `coredraw_role`, `coreban_role`, each DML-only on its schema with `search_path` set on the role |
-| Backups | The gateway's own, unchanged: `~/services/coregateway/backups` ([`coredb-backup-restore.md`](./coredb-backup-restore.md)) |
+| Backups | The gateway's own, unchanged: `~/services/coregateway/backups` ([`coredb-backup-restore.md`](https://github.com/ejsadiarin/coregateway/blob/main/docs/deploy/coredb-backup-restore.md)) |
 
 The passwords are only in the `.env` files: the owner's in each
 `MIGRATION_URL`, each role's in its repo's `DATABASE_URL`. `compose.yml`
@@ -132,7 +139,7 @@ would stop on them.
 ## 5. Rebuild from nothing
 
 Use this on a new host, or when the data folder is lost. You need the newest
-backup file (section 2 of [`coredb-backup-restore.md`](./coredb-backup-restore.md))
+backup file (section 2 of [`coredb-backup-restore.md`](https://github.com/ejsadiarin/coregateway/blob/main/docs/deploy/coredb-backup-restore.md))
 and the passwords from the `.env` files.
 
 1. **Create the cluster** in an empty folder. The image's entrypoint runs
@@ -181,7 +188,7 @@ and the passwords from the `.env` files.
    from the backup, so migrations resume where the backup left off.
 
 With no backup at all (a brand-new install), follow the schema and
-migration steps in the README's [Setting up the database](../../README.md#setting-up-the-database).
+migration steps in the README's [Setting up the database](https://github.com/ejsadiarin/coregateway/blob/main/README.md#setting-up-the-database).
 
 ## 6. Going back to Neon
 
@@ -192,7 +199,7 @@ everything up to the cutover, and nothing has written to it since.
 1. Take a manual backup (**Back up now** on the **Backups** page). This is now
    a backup of the local database.
 2. Stop everything that writes, then restore that backup into Neon with
-   section 5 of [`coredb-backup-restore.md`](./coredb-backup-restore.md)
+   section 5 of [`coredb-backup-restore.md`](https://github.com/ejsadiarin/coregateway/blob/main/docs/deploy/coredb-backup-restore.md)
    (`--clean --if-exists` over the live Neon database). That carries every
    change made since the cutover.
 3. Put the Neon `.env` files back and recreate the containers:

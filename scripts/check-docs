@@ -1,0 +1,79 @@
+#!/usr/bin/env python3
+"""Check every link in this repository's Markdown files.
+
+    scripts/check-docs            relative links, #anchors, and links into the
+                                  coregateway checkout beside this one
+    scripts/check-docs <repo>...  the same for other checkouts
+
+Links to github.com/ejsadiarin/{core-infra,coregateway,...}/blob/main are
+checked against the local checkouts, so pull those first. Other web links are
+not checked.
+"""
+import os, re, subprocess, sys
+
+HERE = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+ROOT = os.path.dirname(HERE)
+CORE = os.path.join(ROOT, "coregateway")
+REPOS = {"core-infra": HERE, "coregateway": CORE,
+         **{s: os.path.join(CORE, "services", s) for s in ("coreban", "corefinance", "coredraw")}}
+LINK = re.compile(r"\]\(\s*<?([^)\s>]+)>?(?:\s+\"[^\"]*\")?\s*\)")
+GITHUB = re.compile(r"https://github\.com/ejsadiarin/([^/]+)/(?:blob|tree)/main/([^#]*)(?:#(.*))?$")
+
+
+def lines(path):
+    """The file's lines outside fenced code."""
+    fence = None
+    for n, line in enumerate(open(path, encoding="utf-8"), 1):
+        m = re.match(r"\s*(?:>\s*)?(`{3,}|~{3,})", line)
+        if m and fence is None:
+            fence = m[1]
+        elif m and m[1][0] == fence[0] and len(m[1]) >= len(fence):
+            fence = None
+        elif fence is None:
+            yield n, line
+
+
+def anchors(path, cache={}):
+    if path not in cache:
+        found, seen = set(), {}
+        for _, line in lines(path):
+            found.update(re.findall(r"<a (?:id|name)=\"([^\"]+)\"", line))
+            m = re.match(r"\s{0,3}#{1,6}\s+(.*?)\s*#*\s*$", line)
+            if m:
+                text = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", m[1]).lower()
+                slug = re.sub(r"[^\w\- ]", "", text).replace(" ", "-")
+                k = seen.get(slug, 0)
+                seen[slug] = k + 1
+                found.add(f"{slug}-{k}" if k else slug)
+        cache[path] = found
+    return cache[path]
+
+
+bad = count = 0
+for repo in [os.path.realpath(p) for p in sys.argv[1:]] or [HERE]:
+    files = subprocess.check_output(["git", "-C", repo, "ls-files", "-co", "--exclude-standard", "*.md"], text=True).split("\n")
+    for f in filter(None, files):
+        path = os.path.join(repo, f)
+        if not os.path.isfile(path):
+            continue
+        for n, line in lines(path):
+            for url in LINK.findall(re.sub(r"`[^`]*`(?!\])", "", line)):
+                g = GITHUB.match(url)
+                if g and g[1] in REPOS:
+                    target, anchor = os.path.join(REPOS[g[1]], g[2]), g[3]
+                elif re.match(r"[a-z][a-z0-9+.-]*:", url):
+                    continue
+                else:
+                    rel, _, anchor = url.partition("#")
+                    target = os.path.normpath(os.path.join(os.path.dirname(path), rel)) if rel else path
+                count += 1
+                if not os.path.exists(target):
+                    why = "no such file"
+                elif anchor and target.endswith(".md") and anchor.lower() not in anchors(target):
+                    why = "no such heading"
+                else:
+                    continue
+                bad += 1
+                print(f"{os.path.relpath(path, ROOT)}:{n}: {why}: {url}")
+print(f"{count} links checked, {bad} broken")
+sys.exit(bool(bad))

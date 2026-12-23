@@ -3,8 +3,12 @@
 How to build the homelab cluster that runs coregateway, its downstream
 services, and the self-hosted apps moving out of Docker Compose.
 
-- Cluster manifests live in the **`core-infra`** repo (Flux tree). This repo
-  only produces images and holds this guide.
+- Cluster manifests live in this repository, `core-infra` (Flux tree). CORE's
+  code, images and its own runbooks are in
+  [coregateway](https://github.com/ejsadiarin/coregateway); daily work on CORE
+  is in its [`core-on-k3s.md`](https://github.com/ejsadiarin/coregateway/blob/main/docs/runbooks/core-on-k3s.md).
+- This guide and its companions moved here from coregateway's `docs/deploy/`
+  on 2026-12-24. Section numbers did not change. "The laptop" is `orion`.
 - Immich has three guides, used in this order:
   [`immich-restore-drill.md`](./immich-restore-drill.md) (prove the backup,
   before anything changes), [`immich-migration.md`](./immich-migration.md)
@@ -12,10 +16,10 @@ services, and the self-hosted apps moving out of Docker Compose.
   [`immich-k3s-backup-restore.md`](./immich-k3s-backup-restore.md) (backups
   and restores once it runs here).
 - coreban's attachment storage (Cloudflare R2) has its own runbook,
-  [`coreban-attachments.md`](./coreban-attachments.md), called from
+  [`coreban-attachments.md`](https://github.com/ejsadiarin/coregateway/blob/main/docs/deploy/coreban-attachments.md), called from
   section 15.2.
-- Gateway signing-key wiring and rotation: [`deploy/README.md`](../../deploy/README.md)
-  (Source B, sops + age) and [`docs/runbooks/jwt-key-rotation.md`](../runbooks/jwt-key-rotation.md).
+- Gateway signing-key wiring and rotation: [`templates/README.md`](./templates/README.md)
+  (Source B, sops + age) and [`docs/runbooks/jwt-key-rotation.md`](https://github.com/ejsadiarin/coregateway/blob/main/docs/runbooks/jwt-key-rotation.md).
 
 Work top to bottom. Every phase ends with a **Verify** block; do not continue
 until it passes.
@@ -34,7 +38,7 @@ of it: it grows the cluster once a third machine, `zolt`, exists.
 | 3 | Secrets, Flux, controllers, storage, certificates, Gateways, tailnet, tunnel | Sections 7–14 | No |
 | 4 | Platform backups work, and the platform drill passes | **Done 2026-12-23**: backups run by themselves (detached volumes too, build guide 10.2), the daily check is on `sirius`, and the platform drill on the spare laptop `drill` passed ([`homelab-backup-restore.md`](./homelab-backup-restore.md), its run log) | No: the drill runs on a separate machine |
 | 5 | Syncthing and restic on `sirius` | **Done 2026-12-23**: section 3.2 steps 1 and 2 (its Verify table, first row). Steps 3 and 4 come with step 6, the timer with step 7 | No: `sirius` joins the vault as one more device |
-| 6 | `coredb` into CloudNativePG, then the coregateway stack (vault worker and journal on `sirius`), then ntfy | Section 15.8, then 15.1–15.7, then 16.1 and 3.2 step 4 | Moves those services and their database: a short CORE outage at the database move; `homelab`'s vault becomes a receive-only copy |
+| 6 | `coredb` into CloudNativePG, then the coregateway stack (vault worker and journal on `sirius`), then ntfy | **CORE moved 2026-12-23**: 15.8 and 15.1–15.6 are done. Left: 3.2 step 4, 15.7, 16.1 | Moves those services and their database: a short CORE outage at the database move; `homelab`'s vault becomes a receive-only copy |
 | 7 | Immich, library copied to `sirius` | [`immich-migration.md`](./immich-migration.md) | An hour of Immich downtime |
 | 8 | Glance, BentoPDF, then Gitea | Sections 16.2–16.4 | Each is down for minutes, Gitea for its copy; their `*.local` names stop. Gitea waits for room on `homelab` (Immich's decommission frees it) |
 | 9 | The first full restore drill, then operate | [`homelab-backup-restore.md`](./homelab-backup-restore.md) section 4 in drill mode; then [`immich-k3s-backup-restore.md`](./immich-k3s-backup-restore.md), sections 17 and 19 | No: the drill runs on a separate machine |
@@ -78,6 +82,12 @@ say-so. Rules:
    on the fix.
 
 ### Where things stand (2026-12-13)
+
+**Since then** (2026-12-24): the platform runs on both nodes, and CORE runs on
+the cluster with its database, at `https://core.lab.ejsadiarin.com`, on the
+tailnet only. Its Compose containers on `homelab` are stopped and must stay so.
+Immich, Gitea, ntfy, Glance, BentoPDF and Traefik are still on Compose. The
+table below is the state before the build, kept because sections refer to it.
 
 Checked on `homelab` on 2026-12-13, and from the Compose restore drill onto
 `sirius` the same day (`~/services/RESTORE.md`, its run log). Where a later
@@ -165,7 +175,7 @@ pod, no operator.
 | Public traffic | Gateway `public` for `*.ejsadiarin.com` behind one wildcard DNS record and one Cloudflare Tunnel. Cloudflare's edge certificate covers every name; no router port-forward. **No app uses it today**: CORE is tailnet-only, at `https://core.lab.ejsadiarin.com` (decided 2026-12-23) |
 | Remote access | Same as local access: be on the tailnet. The nodes are the subnet routers, for the Gateway's address and Gitea SSH's only; k3s's own ports answer only the other nodes on the LAN (section 3.1) |
 | Storage | `longhorn` (default, 2 replicas, Retain), `local-path-retain` (node-pinned), static local PVs for existing directories |
-| Databases | CloudNativePG in-cluster, one cluster each for `coredb` and Immich. `coredb` was on Neon until 2026-11-30 and runs in the Compose stack's `postgres` until the move ([ADR-0010](../adr/0010-shared-database-runs-on-the-homelab.md), section 15.8); Neon stays the fallback. The services reach `coredb` through PgBouncer in transaction mode (CloudNativePG's `Pooler`, section 15.8 step 3); migrations, backups and the vault worker connect directly |
+| Databases | CloudNativePG in-cluster, one cluster each for `coredb` and Immich. `coredb` was on Neon until 2026-11-30 and runs in the Compose stack's `postgres` until the move ([ADR-0010](https://github.com/ejsadiarin/coregateway/blob/main/docs/adr/0010-shared-database-runs-on-the-homelab.md), section 15.8); Neon stays the fallback. The services reach `coredb` through PgBouncer in transaction mode (CloudNativePG's `Pooler`, section 15.8 step 3); migrations, backups and the vault worker connect directly |
 | Observability | victoria-metrics-k8s-stack: VictoriaMetrics and VictoriaLogs on `local-path` on `sirius`, Grafana, alerts to ntfy, a Healthchecks.io dead-man check by email (section 17) |
 | Backups | Backblaze B2: one bucket for the cluster (etcd, Longhorn, CNPG), the existing restic repo for Immich media and `~/vault`. No Velero |
 | Outside the cluster | On `sirius`'s host: Syncthing (`~/vault`), the restic timer. No AdGuard: internal names are public DNS records to addresses only the tailnet can reach (section 13.3) |
@@ -181,8 +191,8 @@ copies and the spare halves of what has two replicas, so it can be reset
 | Control plane, etcd | 1 | `sirius` | The only server until section 20 |
 | Immich server and database, Immich library | 1 | Pinned to `sirius` | The library is plain files on `sirius`'s disk ([`immich-migration.md`](./immich-migration.md)) |
 | Immich machine learning | 1 | Prefers `sirius` | CPU-heavy; Immich only calls it for new uploads and searches |
-| `coreban-vault-worker` | 1, `Recreate` | Pinned to `sirius` | It mirrors `~/vault/core` through a `hostPath`: one folder, one writer ([`coreban-vault.md`](./coreban-vault.md) section 6) |
-| `coreban-journal` | 2 | Both pinned to `sirius` | The only pods that touch the journal: `hostPath`s of `~/vault/Personal/Journal` and `~/vault/assets` ([`coreban-vault.md`](./coreban-vault.md) section 9). Each write waits on a database lock (coreban#65), so two on one folder are safe and an update rolls without downtime |
+| `coreban-vault-worker` | 1, `Recreate` | Pinned to `sirius` | It mirrors `~/vault/core` through a `hostPath`: one folder, one writer ([`coreban-vault.md`](https://github.com/ejsadiarin/coregateway/blob/main/docs/deploy/coreban-vault.md) section 6) |
+| `coreban-journal` | 2 | Both pinned to `sirius` | The only pods that touch the journal: `hostPath`s of `~/vault/Personal/Journal` and `~/vault/assets` ([`coreban-vault.md`](https://github.com/ejsadiarin/coregateway/blob/main/docs/deploy/coreban-vault.md) section 9). Each write waits on a database lock (coreban#65), so two on one folder are safe and an update rolls without downtime |
 | `coreban-api` | 2 | One per node | Holds no folder: it forwards the journal to `coreban-journal` (coreban#71). Its reminders and shutdown are safe on several pods (coreban#67, #68) |
 | `coregateway-api`, `web` | 2 | One per node | The front door: a node can restart without taking the login down |
 | `corefinance-api`, `coredraw-api` | 1 | Anywhere | Stateless; their data is in `coredb` |
@@ -268,7 +278,7 @@ its `kubectl-cnpg` file put on the `PATH`. The operator's version is in
 | Cloudflare API token `cert-manager-dns01` | Cloudflare → My Profile → API Tokens | `Zone / DNS / Edit` and `Zone / Zone / Read`, limited to the `ejsadiarin.com` zone |
 | B2 bucket `<B2_CLUSTER_BUCKET>` | Backblaze | Private, default encryption on, Object Lock off. Lifecycle Settings: "Keep only the last version of the file": k3s, Longhorn and CloudNativePG prune their own backups, and the default "Keep all versions" keeps every pruned file as a billed hidden version |
 | B2 application key `homelab-cluster` | Backblaze | Read and write, restricted to that bucket only. It must not reach the restic bucket |
-| R2 bucket `coreban-attachments` and its API token | Cloudflare → R2 | Private bucket; token with Object Read & Write on that bucket only. [`coreban-attachments.md`](./coreban-attachments.md) sections 2–4 |
+| R2 bucket `coreban-attachments` and its API token | Cloudflare → R2 | Private bucket; token with Object Read & Write on that bucket only. [`coreban-attachments.md`](https://github.com/ejsadiarin/coregateway/blob/main/docs/deploy/coreban-attachments.md) sections 2–4 |
 | GitHub fine-grained token for bootstrap | GitHub → Developer settings | `core-infra` only: Administration (read/write, to add the deploy key) and Contents (read/write), expiring in 7 days. **A new one for each bootstrap**: section 8.2's, and each drill's or restore's ([`homelab-backup-restore.md`](./homelab-backup-restore.md) section 4.6). Delete it once bootstrap is done. It is not kept for reuse on purpose: Administration write can change the repository's settings and deploy keys, Flux never needs it again, and a new one takes a minute |
 
 ### Network reservations
@@ -646,7 +656,7 @@ the `.stversions` exclude in `,backup-homelab`, then a manual run on
 **3. The vault worker and the journal service** (`coreban-journal`) move to
 the cluster with coreban (section 15.4): pinned to `sirius`, reading
 `sirius`'s `~/vault`. Follow
-[`coreban-vault.md`](./coreban-vault.md) section 6 with `sirius` as the node.
+[`coreban-vault.md`](https://github.com/ejsadiarin/coregateway/blob/main/docs/deploy/coreban-vault.md) section 6 with `sirius` as the node.
 Compose's `coreban-vault-worker` and `coreban-journal` on `homelab` must
 be stopped first (15.8 step 6 stops them): once step 4 makes `homelab`'s copy
 receive-only, a worker there would be keeping an out-of-date folder.
@@ -2345,10 +2355,10 @@ points at one or the other.
 
 `coremcp` is the MCP server for agents on the tailnet (coregateway#201).
 Its Deployment, Service, route rule and network policy are in
-[`coremcp.md`](../coremcp.md) section "k3s"; it holds no secret.
+[`coremcp.md`](https://github.com/ejsadiarin/coregateway/blob/main/docs/coremcp.md) section "k3s"; it holds no secret.
 
 Service names are part of a contract: keep the Service named
-`coregateway-api`. The templates in `deploy/` use the same names. The `web`
+`coregateway-api`. The templates in `docs/templates/` use the same names. The `web`
 image's `nginx.conf.template` proxies `/api/` to `GATEWAY_UPSTREAM` (default
 `coregateway-api:8080`), resolved per request, so nginx starts whether or not
 that name resolves. nginx's resolver ignores resolv.conf search domains, so if
@@ -2363,7 +2373,7 @@ Each of the four repos builds its own images with one workflow,
 ```yaml
 name: image
 # Builds and pushes to ghcr.io. The cluster runs the sha- tags
-# (coregateway docs/deploy/homelab-k3s.md section 15.1).
+# (core-infra docs/homelab-k3s.md section 15.1).
 on:
   push:
     branches: [main]
@@ -2477,17 +2487,17 @@ stringData:
 `DATABASE_URL` is the DML-only role the gateway queries with.
 `MIGRATION_URL` is the database owner. It goes into the gateway's Secret
 only so the gateway can run `pg_dump` for backups
-([ADR-0006](../adr/0006-gateway-runs-database-backups.md)): the gateway never
+([ADR-0006](https://github.com/ejsadiarin/coregateway/blob/main/docs/adr/0006-gateway-runs-database-backups.md)): the gateway never
 opens a connection with it, and migrations still run from the laptop (15.6).
 No other workload gets it.
 
 The signing key is a separate Secret, `gateway-jwt-keys`, with the four keys
 `private_pem`, `kid`, `prev_private_pem`, `prev_kid`. Create it from
-`deploy/examples/sops-gateway-jwt-keys-secret.yaml`:
+`docs/templates/examples/sops-gateway-jwt-keys-secret.yaml`:
 
 ```sh
 openssl genpkey -algorithm ed25519 -out /tmp/new.pem
-cp ~/personal/coregateway/deploy/examples/sops-gateway-jwt-keys-secret.yaml \
+cp docs/templates/examples/sops-gateway-jwt-keys-secret.yaml \
    apps/coregateway/gateway-jwt-keys.sops.yaml
 $EDITOR apps/coregateway/gateway-jwt-keys.sops.yaml     # paste the PEM, set kid
 sops -e -i apps/coregateway/gateway-jwt-keys.sops.yaml
@@ -2499,7 +2509,7 @@ the dev checkout.
 
 coreban's Secret also carries the attachment bucket, so images and videos
 in the Feed work (coreban ADR-0004). Create the bucket, its CORS policy and
-its token first: [`coreban-attachments.md`](./coreban-attachments.md)
+its token first: [`coreban-attachments.md`](https://github.com/ejsadiarin/coregateway/blob/main/docs/deploy/coreban-attachments.md)
 sections 2–4. Then:
 
 ```yaml
@@ -2614,7 +2624,7 @@ The image runs as a non-root user with fixed IDs, UID and GID 10001
 key file will be unreadable and the gateway will refuse to start.
 
 **Database backups.** The gateway backs up the whole of `coredb` itself
-([ADR-0006](../adr/0006-gateway-runs-database-backups.md)): a nightly backup
+([ADR-0006](https://github.com/ejsadiarin/coregateway/blob/main/docs/adr/0006-gateway-runs-database-backups.md)): a nightly backup
 at 02:00 Asia/Manila, and a manual one from **Back up now** on the admin
 **Backups** page. It keeps the three newest successful backups, and the page
 shows the last failure until a backup succeeds. Both replicas mount one
@@ -2641,7 +2651,7 @@ Three compressed backups of `coredb` use a small part of 5 Gi. The volume is in
 Longhorn's nightly backup to B2 (section 18), which makes it the off-site
 copy. Without `MIGRATION_URL` in the Secret, backups are off and the page says
 so. Copying a backup off and restoring it:
-[`coredb-backup-restore.md`](./coredb-backup-restore.md).
+[`coredb-backup-restore.md`](https://github.com/ejsadiarin/coregateway/blob/main/docs/deploy/coredb-backup-restore.md).
 
 With two replicas, a manual backup that cannot start (the volume not mounted
 or not writable) shows its error right after **Back up now**, but the page's
@@ -2681,7 +2691,7 @@ Where the downstreams run (section 1, "Where things run"):
 | `coreban-api` | 2 | One per node, spread like the gateway. It mounts no folder |
 | `coreban-journal` | 2 | Both pinned to `sirius`, where the journal's folders are |
 
-**The journal service** (coreban#71, [`coreban-vault.md`](./coreban-vault.md)
+**The journal service** (coreban#71, [`coreban-vault.md`](https://github.com/ejsadiarin/coregateway/blob/main/docs/deploy/coreban-vault.md)
 section 9). The journal is the owner's Obsidian journal, read and written in
 place in `~/vault/Personal/Journal` and `~/vault/assets` on `sirius`. Only
 `coreban-journal` touches those folders: it is coreban's image run with
@@ -2868,12 +2878,12 @@ one node's disk, both ways (coreban#60). It is coreban's image run with
 `vault`, reading the `coreban-api` Secret. Because the folder is on one node,
 the Deployment pins the pod to that node, mounts the folder as a `hostPath`
 of type `Directory`, runs as the folder's owner (`1000:1000`), and keeps one
-replica with the `Recreate` strategy. The template, with the reasons, is
-[`deploy/coreban-vault-worker.yaml`](../../deploy/coreban-vault-worker.yaml).
+replica with the `Recreate` strategy. The manifest, with the reasons, is
+[`apps/coregateway/coreban-vault-worker.yaml`](../apps/coregateway/coreban-vault-worker.yaml).
 The node is `sirius`, and Syncthing runs on its host, outside the cluster
 (section 3.2). The steps,
 the sync intervals and troubleshooting are in the runbook,
-[`coreban-vault.md`](./coreban-vault.md).
+[`coreban-vault.md`](https://github.com/ejsadiarin/coregateway/blob/main/docs/deploy/coreban-vault.md).
 
 Two things differ from `coreban-api`:
 
@@ -2921,8 +2931,8 @@ CORE is **tailnet-only** (decided 2026-12-23): a device reaches it with
 Tailscale on, at home or away. The name needs no DNS or certificate work: the
 `*.lab` record (13.3) and the wildcard certificate (section 11) cover it.
 Services in a vendor's cloud, such as the claude.ai connector, cannot reach
-`/mcp` ([`coremcp.md`](../coremcp.md)). Images and videos need the address in
-the bucket's CORS policy ([`coreban-attachments.md`](./coreban-attachments.md)
+`/mcp` ([`coremcp.md`](https://github.com/ejsadiarin/coregateway/blob/main/docs/coremcp.md)). Images and videos need the address in
+the bucket's CORS policy ([`coreban-attachments.md`](https://github.com/ejsadiarin/coregateway/blob/main/docs/deploy/coreban-attachments.md)
 section 3). To publish CORE later: section 14.8, with 14.6's rule first.
 
 API calls go straight from the Gateway to `coregateway-api`. The `/api` block
@@ -2952,11 +2962,11 @@ check `make migrate-status` before running anything again.
 
 The cluster's copy of `MIGRATION_URL` (15.2) is for backups only; nothing in
 the cluster runs migrations
-([ADR-0006](../adr/0006-gateway-runs-database-backups.md)).
+([ADR-0006](https://github.com/ejsadiarin/coregateway/blob/main/docs/adr/0006-gateway-runs-database-backups.md)).
 
 ### 15.7 Network policy
 
-`deploy/cilium-networkpolicy.yaml` is the starting point: each downstream
+`docs/templates/cilium-networkpolicy.yaml` is the starting point: each downstream
 accepts ingress only from the gateway. Three things it needs in this cluster:
 
 1. Fix the labels (`app: coregateway-api`, `app: corefinance-api`, …) and ports.
@@ -3045,7 +3055,7 @@ accepts ingress only from the gateway. Three things it needs in this cluster:
    on 8080); it calls nothing outside the cluster.
 
 5. coreban's egress also needs ntfy and R2
-   ([`coreban-attachments.md`](./coreban-attachments.md) section 6). The
+   ([`coreban-attachments.md`](https://github.com/ejsadiarin/coregateway/blob/main/docs/deploy/coreban-attachments.md) section 6). The
    cleaner and the upload check call R2 from the pod; the phone's own
    uploads do not pass through the cluster:
 
@@ -3062,7 +3072,7 @@ accepts ingress only from the gateway. Three things it needs in this cluster:
    ```
 
 6. `coremcp` takes traffic from the edge only and talks only to the
-   gateway and DNS; its policy is in [`coremcp.md`](../coremcp.md).
+   gateway and DNS; its policy is in [`coremcp.md`](https://github.com/ejsadiarin/coregateway/blob/main/docs/coremcp.md).
 
 Apply policies last, one at a time, and watch for drops with
 `hubble observe -n coregateway --verdict DROPPED`.
@@ -3085,8 +3095,8 @@ curl -s https://core.lab.ejsadiarin.com/.well-known/jwks.json | head -c 15   # H
 ### 15.8 `coredb` in CloudNativePG
 
 `coredb` runs today in the Compose stack's `postgres` on `homelab`
-([ADR-0010](../adr/0010-shared-database-runs-on-the-homelab.md),
-[`coredb-local-postgres.md`](./coredb-local-postgres.md)). It moves into a
+([ADR-0010](https://github.com/ejsadiarin/coregateway/blob/main/docs/adr/0010-shared-database-runs-on-the-homelab.md),
+[`coredb-local-postgres.md`](./archive/coredb-local-postgres.md)). It moves into a
 CloudNativePG cluster **before** the services do (15.1–15.7), by dump and
 restore. CORE is down from the move (step 6) until 15.7's **Verify** passes:
 plan an hour.
@@ -3382,15 +3392,15 @@ database, from the laptop. It refuses a dump older than 15 minutes:
 ```
 
 From here the Compose stack must stay down: `make stack-up` would start it
-again on the old database, with a second copy of CORE taking writes. This
-repository's `AGENTS.md` forbids it since 2026-12-23. An agent session that
+again on the old database, with a second copy of CORE taking writes.
+coregateway's `AGENTS.md` forbids it since 2026-12-23. An agent session that
 started before that still has the old "Redeploy after every push" rule in
 memory: end it, or tell it, and run `git pull` on `homelab`.
 
 **Rolling back**, until the cluster's services have taken writes:
 `docker compose up -d` on `homelab`. The old database is untouched. After
 that, restore a dump taken from the cluster into Compose first
-([`coredb-local-postgres.md`](./coredb-local-postgres.md) section 5 step 3).
+([`coredb-local-postgres.md`](./archive/coredb-local-postgres.md) section 5 step 3).
 
 **7. Backups.** Take the first base backup now rather than at 03:30, then
 switch the manifest to its recovery form
@@ -4117,9 +4127,9 @@ targets (the owner edits the script). Its run on `sirius` must still pass.
 nothing restarting at boot: `scripts/coredb-restore.sh` runs `pg_restore`
 in a container. Section 6's notes on Docker beside Cilium still apply.
 
-**6. The redeploy rule.** `AGENTS.md`'s "Redeploy after every push" was
-removed or pointed at the cluster before 15.8 step 6. Check that it says
-so, and that no agent runs `make stack-up` on `homelab` from now on.
+**6. The redeploy rule.** Done 2026-12-24: coregateway's `AGENTS.md` says to
+deploy through this repository and Flux, and forbids `make stack-up` on
+`homelab`. Check that no agent's memory still says otherwise.
 
 **Verify**
 
@@ -4436,8 +4446,8 @@ worth bringing back: they watch the cluster from outside it.
 | Immich database | CloudNativePG + Barman Cloud plugin | `…/cnpg/immich` | Continuous WAL, daily base |
 | Immich media | The restic job (`,backup-homelab`): on `homelab` today, on `sirius` once the library moves (section 3.2) | Existing restic bucket | By hand today; nightly once the timer from [`immich-restore-drill.md`](./immich-restore-drill.md) section 12 is installed |
 | `~/vault` | Syncthing copies on the laptop, the phone and `homelab` (receive-only, 90 days of versions); the restic job (section 3.2 step 2) | Those devices; the restic bucket | Syncthing continuous; restic nightly with the library |
-| coreban attachments | None yet: R2 holds the only copy | R2 `coreban-attachments` | [`coreban-attachments.md`](./coreban-attachments.md) section 10 |
-| `coredb` | CloudNativePG + Barman Cloud plugin, as for Immich (on Neon: Neon's own history); plus the gateway's own `pg_dump`, last three kept ([`coredb-backup-restore.md`](./coredb-backup-restore.md)) | `…/cnpg/coredb`; PVC `coregateway-backups`, so also in Longhorn's B2 backup | Continuous WAL, daily base; `pg_dump` nightly 02:00 Asia/Manila, and **Back up now** |
+| coreban attachments | None yet: R2 holds the only copy | R2 `coreban-attachments` | [`coreban-attachments.md`](https://github.com/ejsadiarin/coregateway/blob/main/docs/deploy/coreban-attachments.md) section 10 |
+| `coredb` | CloudNativePG + Barman Cloud plugin, as for Immich (on Neon: Neon's own history); plus the gateway's own `pg_dump`, last three kept ([`coredb-backup-restore.md`](https://github.com/ejsadiarin/coregateway/blob/main/docs/deploy/coredb-backup-restore.md)) | `…/cnpg/coredb`; PVC `coregateway-backups`, so also in Longhorn's B2 backup | Continuous WAL, daily base; `pg_dump` nightly 02:00 Asia/Manila, and **Back up now** |
 | Gitea | Repositories: Longhorn `nightly-b2` (`gitea-data`). Database: CloudNativePG + Barman Cloud plugin (section 16.4) | `…/longhorn`; `…/cnpg/gitea` | Nightly; continuous WAL, daily base |
 | Keys that unlock everything | The off-site store (section 2) | Off every node | On change |
 
@@ -4463,7 +4473,7 @@ about the Feed (2026-12-23). None blocks the migration:
    first run.
 3. **The Feed's images and videos have no backup.** R2 holds the only copy. A
    nightly copy to B2 closes it, after the migration:
-   [`coreban-attachments.md`](./coreban-attachments.md) section 10.
+   [`coreban-attachments.md`](https://github.com/ejsadiarin/coregateway/blob/main/docs/deploy/coreban-attachments.md) section 10.
 
 **In the off-site store (section 2), or nothing above can be restored:**
 
@@ -5013,7 +5023,8 @@ streaming.
 ### 20.2 Other later work
 
 **Signing-key rotation.** The PR-based rotation jobs are ready in
-`deploy/sops-rotation-cronjob.yaml`. Follow `deploy/README.md` section 2 once
+`docs/templates/sops-rotation-cronjob.yaml`. Follow
+[`docs/templates/README.md`](./templates/README.md) section 1 once
 the platform has been stable for a few weeks.
 
 **Login in front of open dashboards.** Cilium's Gateway API has no

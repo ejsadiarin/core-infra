@@ -2,7 +2,7 @@
 # .sops.yaml
 # Copy to the root of core-infra as `.sops.yaml`; sops looks for it from
 # the current directory upward, so run sops from inside the repo. Not a
-# Kubernetes manifest; never applied. docs/deploy/homelab-k3s.md section 7.
+# Kubernetes manifest; never applied. docs/homelab-k3s.md section 7.
 #
 # Convention: every encrypted file ends in `.sops.yaml`. Only data and
 # stringData are encrypted, so a PR diff still shows the Secret name and

@@ -12,14 +12,14 @@
 # Flux cannot delay between reconciles, so the 15-minute gap has to live
 # somewhere: it lives in this sweeper.
 #
-# Prereqs (deploy/README.md section 2):
+# Prereqs (docs/templates/README.md section 1):
 #   - core-infra with .sops.yaml at its root and the encrypted Secret
 #     apps/coregateway/gateway-jwt-keys.sops.yaml (from
-#     deploy/examples/sops-gateway-jwt-keys-secret.yaml)
+#     docs/templates/examples/sops-gateway-jwt-keys-secret.yaml)
 #   - Secret `jwt-rotation-git` (key `token`) holding a fine-grained PAT with
 #     contents:write + pull-requests:write on core-infra
 #   - Secret `sops-age` in `coregateway`: a copy of the cluster age key
-#   - the image built from deploy/examples/sops-rotation-image.Dockerfile
+#   - the image built from docs/templates/examples/sops-rotation-image.Dockerfile
 #
 # Commit it as apps/coregateway/sops-rotation-cronjob.yaml in core-infra.
 apiVersion: v1
@@ -164,7 +164,7 @@ spec:
           restartPolicy: Never
           containers:
             - name: rotate
-              # TODO: pin by digest; built from deploy/examples/sops-rotation-image.Dockerfile
+              # TODO: pin by digest; built from docs/templates/examples/sops-rotation-image.Dockerfile
               image: ghcr.io/ejsadiarin/jwt-rotation:0.1.0
               command: ["/bin/sh", "/scripts/rotate.sh"]
               env:
@@ -182,7 +182,7 @@ spec:
                   value: "jwt-rotation@localhost"
                 # Decrypting the Secret needs the age identity. Cross-namespace
                 # mounts are impossible, so keep a copy of the flux-system
-                # `sops-age` Secret in `coregateway` (see deploy/README.md).
+                # `sops-age` Secret in `coregateway` (see docs/templates/README.md).
                 - name: SOPS_AGE_KEY_FILE
                   value: "/run/secrets/sops/age.agekey"
                 - name: GH_TOKEN
@@ -242,7 +242,7 @@ spec:
                   value: "jwt-rotation@localhost"
                 # Decrypting the Secret needs the age identity. Cross-namespace
                 # mounts are impossible, so keep a copy of the flux-system
-                # `sops-age` Secret in `coregateway` (see deploy/README.md).
+                # `sops-age` Secret in `coregateway` (see docs/templates/README.md).
                 - name: SOPS_AGE_KEY_FILE
                   value: "/run/secrets/sops/age.agekey"
                 - name: DRAIN_SECONDS
@@ -304,7 +304,7 @@ spec:
                   value: "jwt-rotation@localhost"
                 # Decrypting the Secret needs the age identity. Cross-namespace
                 # mounts are impossible, so keep a copy of the flux-system
-                # `sops-age` Secret in `coregateway` (see deploy/README.md).
+                # `sops-age` Secret in `coregateway` (see docs/templates/README.md).
                 - name: SOPS_AGE_KEY_FILE
                   value: "/run/secrets/sops/age.agekey"
                 - name: GH_TOKEN
