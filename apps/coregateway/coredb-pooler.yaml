@@ -1,0 +1,33 @@
+apiVersion: postgresql.cnpg.io/v1
+kind: Pooler
+metadata:
+  name: coredb-pooler-rw             # also the Service name the services connect to
+  namespace: coregateway
+spec:
+  cluster: {name: coredb}            # immutable once created
+  instances: 2
+  type: rw                           # to the primary, wherever it is
+  deploymentStrategy:                # replace in place: with one pod per node there is
+    type: RollingUpdate              # no third node for the default's extra pod
+    rollingUpdate: {maxSurge: 0, maxUnavailable: 1}
+  pgbouncer:
+    poolMode: transaction
+    parameters:
+      # pgx (every service's driver) prepares its statements; PgBouncer
+      # 1.21+ keeps them across server connections in transaction mode.
+      # 512 matches pgx's statement cache.
+      max_prepared_statements: "512"
+      max_client_conn: "500"         # every pod's pool, with room for a rollout's extra pods
+      default_pool_size: "10"        # server connections per role, per PgBouncer pod
+      max_db_connections: "40"       # per PgBouncer pod: 2 x 40, well under max_connections
+  template:
+    metadata:
+      labels: {app: coredb-pooler}
+    spec:
+      containers: []
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:   # one per node
+            - topologyKey: kubernetes.io/hostname
+              labelSelector:
+                matchLabels: {app: coredb-pooler}

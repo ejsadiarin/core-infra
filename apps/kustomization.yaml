@@ -3,3 +3,4 @@ kind: Kustomization
 # Apps are added here as they move in (sections 14 to 16).
 resources:
   - cloudflared
+  - coregateway

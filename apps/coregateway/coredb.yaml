@@ -1,0 +1,65 @@
+apiVersion: barmancloud.cnpg.io/v1
+kind: ObjectStore
+metadata:
+  name: coredb-b2
+  namespace: coregateway
+spec:
+  retentionPolicy: 30d
+  configuration:
+    destinationPath: s3://ejsadiarin-k3s-homelab-cluster/cnpg/coredb
+    endpointURL: https://s3.us-east-005.backblazeb2.com
+    s3Credentials:
+      accessKeyId: {name: b2-cnpg, key: ACCESS_KEY_ID}
+      secretAccessKey: {name: b2-cnpg, key: ACCESS_SECRET_KEY}
+    wal:
+      compression: gzip
+---
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: coredb
+  namespace: coregateway
+spec:
+  instances: 2                       # 3 when zolt joins (section 20)
+  imageName: ghcr.io/cloudnative-pg/postgresql:18.7-standard-trixie
+  storage:
+    storageClass: local-path-retain  # Postgres replicates itself; Longhorn would copy every write twice more
+    size: 5Gi
+  affinity:
+    enablePodAntiAffinity: true
+    topologyKey: kubernetes.io/hostname
+    podAntiAffinityType: required    # never both on one node (the default, "preferred", allows it)
+  bootstrap:
+    initdb:                          # becomes `recovery` after the first backup (step 7)
+      database: coredb
+      owner: neondb_owner
+      secret: {name: coredb-owner}
+      dataChecksums: true
+  managed:
+    roles:
+      - name: neondb_owner           # a superuser, as on Compose and on Neon
+        ensure: present
+        login: true
+        superuser: true
+        passwordSecret: {name: coredb-owner}
+  plugins:
+    - name: barman-cloud.cloudnative-pg.io
+      isWALArchiver: true
+      parameters:
+        barmanObjectName: coredb-b2
+        serverName: coredb
+  resources:
+    requests: {memory: 256Mi, cpu: 100m}
+    limits: {memory: 1Gi}
+---
+apiVersion: postgresql.cnpg.io/v1
+kind: ScheduledBackup
+metadata:
+  name: coredb-daily
+  namespace: coregateway
+spec:
+  schedule: "0 30 3 * * *"           # six fields: seconds first
+  cluster: {name: coredb}
+  method: plugin
+  pluginConfiguration:
+    name: barman-cloud.cloudnative-pg.io
