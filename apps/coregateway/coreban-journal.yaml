@@ -1,0 +1,62 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: coreban-journal
+  namespace: coregateway
+spec:
+  replicas: 2
+  strategy:
+    type: RollingUpdate
+    rollingUpdate: {maxSurge: 1, maxUnavailable: 0}   # a new pod is ready before an old one stops
+  selector:
+    matchLabels: {app: coreban-journal}
+  template:
+    metadata:
+      labels: {app: coreban-journal}
+    spec:
+      nodeSelector:
+        kubernetes.io/hostname: sirius          # where ~/vault is (section 3.2)
+      terminationGracePeriodSeconds: 30         # coreban drains requests for up to 20 s on SIGTERM
+      securityContext:                          # the folders' owner; fsGroup doesn't re-own a hostPath
+        runAsUser: 1000
+        runAsGroup: 1000
+        runAsNonRoot: true
+      containers:
+        - name: journal
+          image: ghcr.io/ejsadiarin/coreban-api:sha-735e101
+          args: ["./coreban-api", "journal"]
+          envFrom:
+            - secretRef: {name: coreban-api}    # DATABASE_URL (the pooler); it ignores the rest
+          env:
+            - {name: PORT, value: "6973"}
+            - {name: JWT_ISSUER, value: "https://gateway.internal"}
+            - {name: JWT_AUDIENCE, value: coreban}   # it checks coreban's tokens, forwarded as they came
+            - name: JWT_JWKS_URL
+              value: http://coregateway-api.coregateway.svc.cluster.local:8080/.well-known/jwks.json
+          ports: [{containerPort: 6973}]
+          readinessProbe:
+            httpGet: {path: /health, port: 6973}
+          resources:
+            requests: {cpu: 10m, memory: 32Mi}
+            limits: {memory: 256Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true        # it writes only in /journal and /assets
+            capabilities: {drop: [ALL]}
+          volumeMounts:
+            - {name: journal, mountPath: /journal}   # JOURNAL_DIR's default
+            - {name: assets, mountPath: /assets}     # JOURNAL_ASSETS_DIR's default
+      volumes:
+        - name: journal
+          hostPath: {path: /home/ejs/vault/Personal/Journal, type: Directory}   # waits rather than make an empty one
+        - name: assets
+          hostPath: {path: /home/ejs/vault/assets, type: Directory}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: coreban-journal
+  namespace: coregateway
+spec:
+  selector: {app: coreban-journal}
+  ports: [{port: 6973, targetPort: 6973}]

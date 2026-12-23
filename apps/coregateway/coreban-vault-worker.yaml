@@ -1,0 +1,51 @@
+# Why it is shaped this way: coregateway deploy/coreban-vault-worker.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: coreban-vault-worker
+  namespace: coregateway
+  labels:
+    app: coreban-vault-worker
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: coreban-vault-worker
+  template:
+    metadata:
+      labels:
+        app: coreban-vault-worker
+    spec:
+      nodeSelector:
+        kubernetes.io/hostname: sirius   # the node with ~/vault (docs/deploy/homelab-k3s.md section 3.2)
+      securityContext:
+        runAsUser: 1000
+        runAsGroup: 1000
+        runAsNonRoot: true
+      containers:
+        - name: worker
+          image: ghcr.io/ejsadiarin/coreban-api:sha-735e101
+          args: ["./coreban-api", "vault"]
+          envFrom:
+            - secretRef: {name: coreban-api}
+          env:
+            - {name: VAULT_DIR, value: /vault}
+            # env wins over envFrom: direct, not through the pooler.
+            - name: DATABASE_URL
+              valueFrom: {secretKeyRef: {name: coreban-api, key: DATABASE_DIRECT_URL}}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          resources:
+            requests: {cpu: 10m, memory: 32Mi}
+            limits: {memory: 256Mi}
+          volumeMounts:
+            - {name: vault, mountPath: /vault}
+      volumes:
+        - name: vault
+          hostPath:
+            path: /home/ejs/vault/core
+            type: Directory

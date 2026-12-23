@@ -1,0 +1,52 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: coredraw-api
+  namespace: coregateway
+  annotations:
+    reloader.stakater.com/auto: "true"
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: coredraw-api}
+  template:
+    metadata:
+      labels: {app: coredraw-api}
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+      containers:
+        - name: coredraw-api
+          image: ghcr.io/ejsadiarin/coredraw-api:sha-a8b0da9
+          ports: [{containerPort: 6971}]
+          envFrom:
+            - secretRef: {name: coredraw}
+          env:
+            - {name: PORT, value: "6971"}
+            - {name: JWT_ISSUER, value: "https://gateway.internal"}
+            - {name: JWT_AUDIENCE, value: coredraw}   # its own name, never the list
+            - name: JWT_JWKS_URL
+              value: http://coregateway-api.coregateway.svc.cluster.local:8080/.well-known/jwks.json
+          readinessProbe:
+            httpGet: {path: /health, port: 6971}   # never a route that queries the database
+          livenessProbe:
+            httpGet: {path: /health, port: 6971}
+            periodSeconds: 10
+          resources:
+            requests: {cpu: 10m, memory: 32Mi}
+            limits: {memory: 256Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: coredraw-api
+  namespace: coregateway
+spec:
+  selector: {app: coredraw-api}
+  ports: [{port: 6971, targetPort: 6971}]

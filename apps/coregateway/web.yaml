@@ -1,0 +1,44 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: web
+  namespace: coregateway
+spec:
+  replicas: 2
+  selector:
+    matchLabels: {app: web}
+  template:
+    metadata:
+      labels: {app: web}
+    spec:
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: DoNotSchedule   # one per node
+          labelSelector:
+            matchLabels: {app: web}
+          matchLabelKeys: [pod-template-hash]
+      containers:
+        - name: web
+          image: ghcr.io/ejsadiarin/coregateway-web:sha-ac41b78
+          ports: [{containerPort: 80}]
+          readinessProbe:
+            httpGet: {path: /, port: 80}
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: {path: /, port: 80}
+            periodSeconds: 10
+          resources:
+            requests: {cpu: 10m, memory: 32Mi}
+            limits: {memory: 128Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: web
+  namespace: coregateway
+spec:
+  selector: {app: web}
+  ports: [{port: 80, targetPort: 80}]

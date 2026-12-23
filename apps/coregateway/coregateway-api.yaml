@@ -1,0 +1,79 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: coregateway-api
+  namespace: coregateway
+  annotations:
+    reloader.stakater.com/auto: "true"      # roll on any Secret change (key rotation)
+spec:
+  replicas: 2
+  selector:
+    matchLabels: {app: coregateway-api}
+  template:
+    metadata:
+      labels: {app: coregateway-api}
+    spec:
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: DoNotSchedule   # one per node: a node restart never takes both
+          labelSelector:
+            matchLabels: {app: coregateway-api}
+          # Count only pods of the same version, or an update can hang or stack both on one node.
+          matchLabelKeys: [pod-template-hash]
+      containers:
+        - name: coregateway-api
+          image: ghcr.io/ejsadiarin/coregateway-api:sha-ac41b78
+          ports: [{containerPort: 8080}]
+          envFrom:
+            - secretRef: {name: coregateway-api}
+          env:
+            - {name: PORT, value: "8080"}
+            - {name: ENV, value: production}          # exact string: makes the session cookie Secure
+            - {name: ALLOWED_ORIGINS, value: "https://core.lab.ejsadiarin.com"}
+            - {name: COREFINANCE_URL, value: "http://corefinance-api:6969"}
+            - {name: COREDRAW_URL, value: "http://coredraw-api:6971"}
+            - {name: COREBAN_URL, value: "http://coreban-api:6972"}
+            - {name: JWT_ISSUER, value: "https://gateway.internal"}
+            - {name: JWT_AUDIENCE, value: "corefinance,coredraw,coreban"}
+            - {name: JWT_TTL_SECONDS, value: "300"}
+            - {name: JWT_PRIVATE_KEY_FILE, value: /etc/coregateway/jwt/private_pem}
+            - {name: JWT_PREV_PRIVATE_KEY_FILE, value: /etc/coregateway/jwt/prev_private_pem}
+            - name: JWT_KID
+              valueFrom: {secretKeyRef: {name: gateway-jwt-keys, key: kid}}
+            - name: JWT_PREV_KID
+              valueFrom: {secretKeyRef: {name: gateway-jwt-keys, key: prev_kid}}
+          readinessProbe:
+            httpGet: {path: /.well-known/jwks.json, port: 8080}
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: {path: /health, port: 8080}
+            periodSeconds: 10
+          resources:
+            requests: {cpu: 25m, memory: 64Mi}
+            limits: {memory: 256Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          volumeMounts:
+            - {name: jwt-keys, mountPath: /etc/coregateway/jwt, readOnly: true}
+            - {name: backups, mountPath: /backups}
+      volumes:
+        - name: jwt-keys
+          secret: {secretName: gateway-jwt-keys, defaultMode: 0440}
+        - name: backups
+          persistentVolumeClaim: {claimName: coregateway-backups}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        fsGroup: 10001
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: coregateway-api
+  namespace: coregateway
+spec:
+  selector: {app: coregateway-api}
+  ports: [{port: 8080, targetPort: 8080}]

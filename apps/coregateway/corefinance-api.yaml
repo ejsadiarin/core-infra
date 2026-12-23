@@ -1,0 +1,52 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: corefinance-api
+  namespace: coregateway
+  annotations:
+    reloader.stakater.com/auto: "true"
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: corefinance-api}
+  template:
+    metadata:
+      labels: {app: corefinance-api}
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+      containers:
+        - name: corefinance-api
+          image: ghcr.io/ejsadiarin/corefinance-api:sha-a6e1452
+          ports: [{containerPort: 6969}]
+          envFrom:
+            - secretRef: {name: corefinance}
+          env:
+            - {name: PORT, value: "6969"}
+            - {name: JWT_ISSUER, value: "https://gateway.internal"}
+            - {name: JWT_AUDIENCE, value: corefinance}   # its own name, never the list
+            - name: JWT_JWKS_URL
+              value: http://coregateway-api.coregateway.svc.cluster.local:8080/.well-known/jwks.json
+          readinessProbe:
+            httpGet: {path: /health, port: 6969}   # never a route that queries the database
+          livenessProbe:
+            httpGet: {path: /health, port: 6969}
+            periodSeconds: 10
+          resources:
+            requests: {cpu: 10m, memory: 32Mi}
+            limits: {memory: 256Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: corefinance-api
+  namespace: coregateway
+spec:
+  selector: {app: corefinance-api}
+  ports: [{port: 6969, targetPort: 6969}]

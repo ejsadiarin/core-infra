@@ -1,0 +1,54 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: coremcp
+  namespace: coregateway
+spec:
+  replicas: 2
+  selector:
+    matchLabels: {app: coremcp}
+  template:
+    metadata:
+      labels: {app: coremcp}
+    spec:
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway   # stateless; one node is fine
+          labelSelector:
+            matchLabels: {app: coremcp}
+          # Count only pods of the same version, or an update can hang or stack both on one node.
+          matchLabelKeys: [pod-template-hash]
+      containers:
+        - name: coremcp
+          image: ghcr.io/ejsadiarin/coremcp:sha-ac41b78
+          ports: [{containerPort: 8090}]
+          env:
+            - {name: PORT, value: "8090"}
+            - {name: GATEWAY_URL, value: "http://coregateway-api:8080"}
+          readinessProbe:
+            httpGet: {path: /health, port: 8090}
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: {path: /health, port: 8090}
+            periodSeconds: 10
+          resources:
+            requests: {cpu: 10m, memory: 32Mi}
+            limits: {memory: 128Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: coremcp
+  namespace: coregateway
+spec:
+  selector: {app: coremcp}
+  ports: [{port: 8090, targetPort: 8090}]

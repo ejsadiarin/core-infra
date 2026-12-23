@@ -1,6 +1,4 @@
 apiVersion: v1
 kind: Namespace
 metadata:
-  name: coregateway
-  labels:
-    lab.ejsadiarin.com/public: "true"      # may attach routes to the public Gateway
+  name: coregateway                        # no public label: tailnet-only

@@ -1,0 +1,23 @@
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: corefinance-worker
+  namespace: coregateway
+spec:
+  schedule: "5 0 * * *"
+  timeZone: Asia/Manila
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 5
+  jobTemplate:
+    spec:
+      backoffLimit: 2
+      template:
+        spec:
+          restartPolicy: Never
+          containers:
+            - name: worker
+              image: ghcr.io/ejsadiarin/corefinance-cron-worker:sha-a6e1452
+              args: ["--once"]
+              envFrom:
+                - secretRef: {name: corefinance}

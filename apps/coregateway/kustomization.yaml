@@ -5,3 +5,19 @@ resources:
   - coredb.sops.yaml
   - coredb.yaml
   - coredb-pooler.yaml
+  - gateway-jwt-keys.sops.yaml
+  - coregateway-api.sops.yaml
+  - coregateway-backups-pvc.yaml
+  - coregateway-api.yaml
+  - web.yaml
+  - corefinance.sops.yaml
+  - corefinance-api.yaml
+  - corefinance-worker.yaml
+  - coredraw.sops.yaml
+  - coredraw-api.yaml
+  - coreban-api.sops.yaml
+  - coreban-journal.yaml
+  - coreban-api.yaml
+  - coreban-vault-worker.yaml
+  - coremcp.yaml
+  - route.yaml

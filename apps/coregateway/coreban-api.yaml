@@ -1,0 +1,71 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: coreban-api
+  namespace: coregateway
+  annotations:
+    reloader.stakater.com/auto: "true"
+spec:
+  replicas: 2
+  strategy:
+    type: RollingUpdate
+    rollingUpdate: {maxSurge: 1, maxUnavailable: 0}
+  selector:
+    matchLabels: {app: coreban-api}
+  template:
+    metadata:
+      labels: {app: coreban-api}
+    spec:
+      terminationGracePeriodSeconds: 30
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: DoNotSchedule   # one per node
+          labelSelector:
+            matchLabels: {app: coreban-api}
+          matchLabelKeys: [pod-template-hash]
+      # ntfy is still on Compose. Its name resolves to homelab's tailnet address,
+      # which pods on sirius cannot reach, so use the LAN one. Goes with section 16.1.
+      hostAliases:
+        - ip: 192.168.68.62
+          hostnames: [ntfy.local.ejsadiarin.com]
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+      containers:
+        - name: coreban-api
+          image: ghcr.io/ejsadiarin/coreban-api:sha-735e101
+          ports: [{containerPort: 6972}]
+          envFrom:
+            - secretRef: {name: coreban-api}
+          env:
+            - {name: PORT, value: "6972"}
+            - {name: JWT_ISSUER, value: "https://gateway.internal"}
+            - {name: JWT_AUDIENCE, value: coreban}   # its own name, never the list
+            - name: JWT_JWKS_URL
+              value: http://coregateway-api.coregateway.svc.cluster.local:8080/.well-known/jwks.json
+            - {name: JOURNAL_URL, value: "http://coreban-journal:6973"}   # forward the journal; mount nothing
+            - {name: NTFY_URL, value: "https://ntfy.local.ejsadiarin.com"}
+            - {name: REMINDER_CAP, value: "100"}
+          readinessProbe:
+            httpGet: {path: /health, port: 6972}   # never a route that queries the database
+          livenessProbe:
+            httpGet: {path: /health, port: 6972}
+            periodSeconds: 10
+          resources:
+            requests: {cpu: 10m, memory: 32Mi}
+            limits: {memory: 256Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: coreban-api
+  namespace: coregateway
+spec:
+  selector: {app: coreban-api}
+  ports: [{port: 6972, targetPort: 6972}]
