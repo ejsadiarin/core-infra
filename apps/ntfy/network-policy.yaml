@@ -1,0 +1,24 @@
+# Phones and the backup check come through the internal Gateway, coreban's
+# reminders straight from its pods. ntfy calls nothing: Android phones connect
+# to it. (iPhones would need upstream-base-url and a rule for ntfy.sh.)
+# The port is the pod's, not the Service's.
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: ntfy
+  namespace: ntfy
+spec:
+  endpointSelector:
+    matchLabels: {app: ntfy}
+  ingress:
+    - fromEntities: [ingress]
+      toPorts:
+        - ports: [{port: "2586", protocol: TCP}]
+    - fromEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: coregateway
+            app: coreban-api
+      toPorts:
+        - ports: [{port: "2586", protocol: TCP}]
+  egress:
+    - {}                                       # nothing

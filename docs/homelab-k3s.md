@@ -38,7 +38,7 @@ of it: it grows the cluster once a third machine, `zolt`, exists.
 | 3 | Secrets, Flux, controllers, storage, certificates, Gateways, tailnet, tunnel | Sections 7–14 | No |
 | 4 | Platform backups work, and the platform drill passes | **Done 2026-12-23**: backups run by themselves (detached volumes too, build guide 10.2), the daily check is on `sirius`, and the platform drill on the spare laptop `drill` passed ([`homelab-backup-restore.md`](./homelab-backup-restore.md), its run log) | No: the drill runs on a separate machine |
 | 5 | Syncthing and restic on `sirius` | **Done 2026-12-23**: section 3.2 steps 1 and 2 (its Verify table, first row). Steps 3 and 4 come with step 6, the timer with step 7 | No: `sirius` joins the vault as one more device |
-| 6 | `coredb` into CloudNativePG, then the coregateway stack (vault worker and journal on `sirius`), then ntfy | **CORE moved 2026-12-23**: 15.8 and 15.1–15.6 are done. Left: 3.2 step 4, 15.7, 16.1 | Moves those services and their database: a short CORE outage at the database move; `homelab`'s vault becomes a receive-only copy |
+| 6 | `coredb` into CloudNativePG, then the coregateway stack (vault worker and journal on `sirius`), then ntfy | **CORE moved 2026-12-23**: 15.8 and 15.1–15.6 are done. So are 15.7 (2026-12-24) and 3.2 step 4 (2026-12-25). Left: 16.1 | Moves those services and their database: a short CORE outage at the database move; `homelab`'s vault becomes a receive-only copy |
 | 7 | Immich, library copied to `sirius` | [`immich-migration.md`](./immich-migration.md) | An hour of Immich downtime |
 | 8 | Glance, BentoPDF, then Gitea | Sections 16.2–16.4 | Each is down for minutes, Gitea for its copy; their `*.local` names stop. Gitea waits for room on `homelab` (Immich's decommission frees it) |
 | 9 | The first full restore drill, then operate | [`homelab-backup-restore.md`](./homelab-backup-restore.md) section 4 in drill mode; then [`immich-k3s-backup-restore.md`](./immich-k3s-backup-restore.md), sections 17 and 19 | No: the drill runs on a separate machine |
@@ -242,7 +242,7 @@ server.
 | system-upgrade-controller | `v0.21.0` | |
 | cloudflared | `2026.12.2` | |
 | sops / age | `v3.13.3` / `v1.3.2` | |
-| ntfy | `v2.37.2` | |
+| ntfy | `v2.38.4` | |
 
 Before raising k3s to a new minor, check
 <https://docs.cilium.io/en/stable/network/kubernetes/compatibility/>.
@@ -3439,119 +3439,72 @@ coreban depends on it.
 4. **Cut over**: confirm on the new `lab` name, then remove the Compose
    service. Keep the old directory until a backup of the new volume exists.
 
-ntfy has two bind mounts: `./cache` (message cache and auth database) and
-`./etc` (`server.yml`).
+ntfy has two bind mounts: `./cache` (empty: messages were only kept in memory)
+and `./etc`, with `server.yml` and **`user.db`, the accounts, tokens and access
+rules**. Only `user.db` is copied.
 
-```yaml
-# apps/ntfy/ntfy.yaml
-apiVersion: v1
-kind: Namespace
-metadata:
-  name: ntfy
----
-apiVersion: v1
-kind: PersistentVolumeClaim
-metadata:
-  name: ntfy-data
-  namespace: ntfy
-spec:
-  accessModes: [ReadWriteOnce]
-  resources: {requests: {storage: 2Gi}}      # longhorn by default
----
-apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: ntfy
-  namespace: ntfy
-data:
-  server.yml: |
-    base-url: https://ntfy.lab.ejsadiarin.com
-    cache-file: /var/cache/ntfy/cache.db
-    auth-file: /var/cache/ntfy/user.db
-    auth-default-access: deny-all
-    behind-proxy: true
----
-apiVersion: apps/v1
-kind: Deployment
-metadata:
-  name: ntfy
-  namespace: ntfy
-spec:
-  replicas: 1
-  strategy: {type: Recreate}                 # one writer on a ReadWriteOnce volume
-  selector:
-    matchLabels: {app: ntfy}
-  template:
-    metadata:
-      labels: {app: ntfy}
-    spec:
-      containers:
-        - name: ntfy
-          image: binwiederhier/ntfy:v2.37.2
-          args: [serve]
-          ports: [{containerPort: 80}]
-          volumeMounts:
-            - {name: data, mountPath: /var/cache/ntfy}
-            - {name: config, mountPath: /etc/ntfy, readOnly: true}
-      volumes:
-        - name: data
-          persistentVolumeClaim: {claimName: ntfy-data}
-        - name: config
-          configMap: {name: ntfy}
----
-apiVersion: v1
-kind: Service
-metadata:
-  name: ntfy
-  namespace: ntfy
-spec:
-  selector: {app: ntfy}
-  ports: [{port: 80, targetPort: 80}]
----
-apiVersion: gateway.networking.k8s.io/v1
-kind: HTTPRoute
-metadata:
-  name: ntfy
-  namespace: ntfy
-spec:
-  parentRefs: [{name: internal, namespace: gateway, sectionName: https}]
-  hostnames: [ntfy.lab.ejsadiarin.com]
-  rules:
-    - backendRefs: [{name: ntfy, port: 80}]
-```
+The manifests are in [`apps/ntfy/`](../apps/ntfy/). What differs from Compose:
 
-Merge your existing `etc/server.yml` into the ConfigMap rather than replacing
-it; keep the file paths matching the mount.
+- **2.11 to 2.38.4.** `user.db` migrates by itself at the first start.
+  Rehearsed on 2026-12-25 with made-up accounts: passwords, tokens and access
+  rules all worked afterwards. The copy on `homelab` stays at the old schema,
+  so it is the way back.
+- **Messages are kept on the volume**, so they survive a restart.
+- **The pod waits for `user.db`** (`wait-for-accounts`): on an empty volume ntfy
+  would start with no accounts and refuse everyone.
+- **It listens on 2586**, not 80, as a non-root user. The Service is still on
+  80; network policies use the pod's port.
+- **The route has no time limit**: phones hold one request open to listen.
 
-Copy the data across:
+**1. Push the manifests.** The pod stays at `Init:0/1`, waiting.
+
+**2. Copy the accounts** (the owner, on `orion`). ntfy is down from here until
+the pod is ready, about a minute:
 
 ```sh
-# homelab
-cd ~/services/ntfy && docker compose stop
-
-# laptop: scale down, mount the claim in a helper pod, copy, scale up
-kubectl -n ntfy scale deploy/ntfy --replicas=0
-kubectl -n ntfy run copy --image=alpine:3.21 --restart=Never --overrides='
-{"spec":{"containers":[{"name":"copy","image":"alpine:3.21","command":["sleep","3600"],
- "volumeMounts":[{"name":"d","mountPath":"/data"}]}],
- "volumes":[{"name":"d","persistentVolumeClaim":{"claimName":"ntfy-data"}}]}}'
-ssh homelab 'tar -C ~/services/ntfy/cache -cf - .' \
-  | kubectl -n ntfy exec -i copy -- tar -C /data -xf -
-kubectl -n ntfy delete pod copy
-kubectl -n ntfy scale deploy/ntfy --replicas=1
+(
+  export KUBECONFIG=~/.kube/homelab.yaml
+  [ "$(hostname)" = orion ] || { echo "STOP: run this on orion"; exit 1; }
+  [ "$(kubectl config view --minify -o jsonpath='{.clusters[0].cluster.server}')" = https://k3s.lab.ejsadiarin.com:6443 ] || { echo "STOP: wrong cluster"; exit 1; }
+  pod=$(kubectl -n ntfy get pod -l app=ntfy -o jsonpath='{.items[0].metadata.name}')
+  [ "$(kubectl -n ntfy get pod "$pod" -o jsonpath='{.status.initContainerStatuses[0].state.running.startedAt}')" ] || { echo "STOP: the pod is not waiting for user.db"; exit 1; }
+  ssh homelab 'cd ~/services/ntfy && docker compose stop' || exit 1
+  want=$(ssh homelab 'sha256sum < ~/services/ntfy/etc/user.db')
+  ssh homelab 'cat ~/services/ntfy/etc/user.db' |
+    kubectl -n ntfy exec -i "$pod" -c wait-for-accounts -- sh -c 'cat > /var/lib/ntfy/user.db.new'
+  got=$(kubectl -n ntfy exec "$pod" -c wait-for-accounts -- sh -c 'sha256sum < /var/lib/ntfy/user.db.new')
+  [ -n "$want" ] && [ "$want" = "$got" ] || { echo "STOP: the copy differs. Go back: ssh homelab 'cd ~/services/ntfy && docker compose start'"; exit 1; }
+  kubectl -n ntfy exec "$pod" -c wait-for-accounts -- mv /var/lib/ntfy/user.db.new /var/lib/ntfy/user.db
+  kubectl -n ntfy rollout status deploy/ntfy --timeout=2m
+  curl -s https://ntfy.lab.ejsadiarin.com/v1/health; echo
+)
 ```
 
-Changing `base-url` changes the server address subscribers use: re-point the
-phone app at `https://ntfy.lab.ejsadiarin.com` (the phone needs Tailscale on
-to receive notifications), and existing users and tokens
-carry over with the copied `user.db`.
+**3. Move what sends to it.**
+
+- `apps/coregateway/coreban-api.yaml`: `NTFY_URL` becomes
+  `http://ntfy.ntfy.svc.cluster.local`; delete `hostAliases`.
+- `network-policies/coreban-api.yaml`: the rule for the nodes becomes one for
+  the pods with `app: ntfy` in the namespace `ntfy`, port 2586.
+- On `sirius`, `/etc/backup-check/env`: `NTFY_URL=https://ntfy.lab.ejsadiarin.com`,
+  and delete `NTFY_RESOLVE`.
+- On the phone: the ntfy app's server becomes `https://ntfy.lab.ejsadiarin.com`,
+  same user, and the topics are subscribed again. Tailscale must be on.
+
+**Going back**, until step 3: `docker compose start` in `~/services/ntfy` on
+`homelab`.
 
 **Verify**
 
 ```sh
-curl -s -H "Authorization: Bearer <token>" -d "hello from k3s" \
-  https://ntfy.lab.ejsadiarin.com/coreban-test      # arrives on the phone
+kubectl -n ntfy exec deploy/ntfy -- ntfy access           # the same users and rules as before
+# A reminder set a minute ahead in CORE arrives on the phone.
+# A stream stays open for over two minutes (the owner's password is asked for):
+curl -sN -m 130 -u <user> https://ntfy.lab.ejsadiarin.com/coreban-test/json
 ```
+
+Anonymous users may write to the topic `backups`, a rule from before. If
+nothing uses it: `kubectl -n ntfy exec deploy/ntfy -- ntfy access --reset everyone backups`.
 
 ### 16.2 Glance
 
