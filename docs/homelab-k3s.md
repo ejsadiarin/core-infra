@@ -2969,8 +2969,9 @@ the cluster runs migrations
 One file per service in
 [`apps/coregateway/network-policies/`](../apps/coregateway/network-policies/).
 A policy closes everything it doesn't list, in each direction it has rules
-for. Its folder's `kustomization.yaml` says which are on and in what order the
-rest follow: **one per push**, each checked before the next.
+for. All are on since 2026-12-24, turned on one per push, each checked before
+the next. Do the same with a new one; the folder's `kustomization.yaml` lists
+them.
 
 What the files rely on:
 
@@ -3003,6 +3004,18 @@ A new outside call in the code needs its rule here first.
 
 The database's policy covers incoming traffic only. Its pods also need the API
 server and B2, and a mistake there would stop the backups.
+
+**Your own way into the database stays open**, on `orion`, with the admin
+kubeconfig. Policies filter the network between pods; these go through the
+Kubernetes API into the pod itself:
+
+```sh
+kubectl cnpg psql coredb -n coregateway -- -d coredb          # psql, as the superuser postgres
+kubectl cnpg psql coredb --replica -n coregateway -- -d coredb   # the same on the copy: cannot write
+kubectl -n coregateway port-forward svc/coredb-rw 5434:5432   # for a desktop client on 127.0.0.1:5434
+```
+
+If a policy ever locks CORE out, these still work, and so does deleting it.
 
 **To turn one on:** uncomment its line, push, wait for Flux, then:
 
