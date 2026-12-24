@@ -19,7 +19,7 @@ Checkouts: `orion` (admin access, the secrets key) and `homelab` (`~/personal/co
 
 ## Rules
 
-- **What is pushed to `main` goes live** within about a minute. Test first: `kubectl apply --dry-run=server -f <file>` and `flux build kustomization apps --path ./apps --kustomization-file ./clusters/homelab/apps.yaml --dry-run`. After pushing, check that Flux applied the commit and the pods are ready.
+- **What is pushed to `main` goes live** within a minute or two (how to check: `README.md`, "Did my push go live?"). Test first: `kubectl apply --dry-run=server -f <file>` and `flux build kustomization apps --path ./apps --kustomization-file ./clusters/homelab/apps.yaml --dry-run`. After pushing, check that Flux applied the commit and the pods are ready.
 - **Change the cluster through Git**, not `kubectl edit` or `apply`: Flux reverts those. Reading with `kubectl` is always fine.
 - **The owner runs** what changes a machine, a database or an account, one step at a time: give the block, say what to expect, check the paste. **Ask first, each time,** before stopping or changing a running service, moving data, or deleting anything.
 - **Never delete** a `Cluster`, a PVC, or a Longhorn `Backup`, `BackupVolume` or `SystemBackup` without the owner's yes. Never delete the `cilium` or `coredns` folders: Flux would uninstall them.

@@ -30,6 +30,61 @@ Every address is on the tailnet only. The nodes are `sirius` (k3s server, i5,
 
 Agents: [`AGENTS.md`](AGENTS.md).
 
+## Did my push go live?
+
+Flux looks at this repository every minute. The usual times, measured on
+2026-12-24:
+
+| Step | Takes |
+|---|---|
+| CORE's image, after a push to a CORE repository | 1.5 to 2 minutes. Production doesn't change yet |
+| New pods starting, after the tag is pushed here | 1 to 2 minutes |
+| New pods ready | About 15 seconds more |
+
+If nothing has changed after 5 minutes, look at Flux's message (step 1).
+
+```sh
+export KUBECONFIG=~/.kube/homelab.yaml      # on homelab the shell's default is another file
+```
+
+**1. Did Flux apply my commit?** The two must match. If READY is False,
+MESSAGE says why, and the cluster keeps running the last good version.
+
+```sh
+git log -1 --format=%h                      # my commit
+flux get kustomizations                     # REVISION: the commit the cluster runs
+flux get kustomization apps --watch         # the same, live; Ctrl+C to stop
+```
+
+**2. Are the new pods ready?** Only after step 1: before it, this reports the
+old pods as fine.
+
+```sh
+kubectl -n coregateway rollout status deploy/web      # waits until it is done
+kubectl -n coregateway get pods -w                    # live; Ctrl+C to stop
+```
+
+**3. Which version is running?** The image tag is the first seven characters
+of the commit in CORE's repository.
+
+```sh
+kubectl -n coregateway get deploy -o wide             # the IMAGES column
+```
+
+**All of it at once:** `scripts/,core-status`, or `scripts/,core-status web` for
+one app.
+
+**When CORE's code was pushed**, watch its image build first
+(`gh run list -R ejsadiarin/coregateway -w image -L 3`; the services have their
+own repositories). Then change the tag here:
+[how to deploy CORE](https://github.com/ejsadiarin/coregateway/blob/main/docs/runbooks/core-on-k3s.md#3-deploy-a-change).
+
+**Skip the wait**, on `orion` only (`homelab` has read-only access):
+
+```sh
+flux reconcile kustomization apps --with-source
+```
+
 ## Layout
 
 | Path | What |
@@ -40,7 +95,7 @@ Agents: [`AGENTS.md`](AGENTS.md).
 | `scripts/` | `,core-status`, `,backup-now`, `backup-check`, `check-docs` |
 | Other folders | One per Compose service. Several no longer run |
 
-A push to `main` goes live within about a minute. Secrets are `*.sops.yaml`
+Secrets are `*.sops.yaml`
 files, encrypted with sops and age. After cloning, install the pre-commit
 guard from [section 7 of the build guide](docs/homelab-k3s.md#7-sops--age):
 git doesn't clone hooks.
