@@ -79,11 +79,33 @@ one app.
 own repositories). Then change the tag here:
 [how to deploy CORE](https://github.com/ejsadiarin/coregateway/blob/main/docs/runbooks/core-on-k3s.md#3-deploy-a-change).
 
-**Skip the wait**, on `orion` only (`homelab` has read-only access):
+### Reconcile by hand
+
+Flux does this by itself every minute, so it's never required. Push first: Flux
+reads GitHub, not your disk. Run it on `orion`; `homelab` has read-only access,
+so there you wait the minute.
 
 ```sh
+# After any push here: fetch the commit, apply it to the apps, wait for the result
 flux reconcile kustomization apps --with-source
+
+# After a change in infrastructure/: in this order
+flux reconcile kustomization infra-controllers --with-source
+flux reconcile kustomization infra-configs
+
+# Only fetch the newest commit; Flux then applies it by itself
+flux reconcile source git flux-system
+
+# The same fetch without the flux CLI
+kubectl -n flux-system annotate --overwrite gitrepository/flux-system \
+  reconcile.fluxcd.io/requestedAt="$(date +%s)"
 ```
+
+It should end with `applied revision main@sha1:<your commit>`.
+
+This doesn't pick up new CORE code by itself: the cluster runs the image tags
+written in `apps/coregateway/`. Change the tag and push first.
+`kubectl rollout restart` only restarts the version already running.
 
 ## Layout
 
