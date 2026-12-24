@@ -34,12 +34,12 @@ spec:
         - matchLabels: {app: coreban-journal}
       toPorts:
         - ports: [{port: "6973", protocol: TCP}]
-    # ntfy, on Compose until section 16.1. It listens on homelab, a cluster
-    # node, and CIDR rules never match nodes, so this names the nodes.
-    # Goes with 16.1: then the ntfy namespace, port 80, takes its place.
-    - toEntities: [host, remote-node]
+    - toEndpoints:                             # ntfy; the port is the pod's
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: ntfy
+            app: ntfy
       toPorts:
-        - ports: [{port: "443", protocol: TCP}]
+        - ports: [{port: "2586", protocol: TCP}]
     # The internet over HTTPS, never the LAN or the tailnet.
     - toCIDRSet:
         - cidr: 0.0.0.0/0

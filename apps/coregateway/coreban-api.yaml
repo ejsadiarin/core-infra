@@ -24,11 +24,6 @@ spec:
           labelSelector:
             matchLabels: {app: coreban-api}
           matchLabelKeys: [pod-template-hash]
-      # ntfy is still on Compose. Its name resolves to homelab's tailnet address,
-      # which pods on sirius cannot reach, so use the LAN one. Goes with section 16.1.
-      hostAliases:
-        - ip: 192.168.68.62
-          hostnames: [ntfy.local.ejsadiarin.com]
       securityContext:
         runAsNonRoot: true
         runAsUser: 10001
@@ -46,7 +41,7 @@ spec:
             - name: JWT_JWKS_URL
               value: http://coregateway-api.coregateway.svc.cluster.local:8080/.well-known/jwks.json
             - {name: JOURNAL_URL, value: "http://coreban-journal:6973"}   # forward the journal; mount nothing
-            - {name: NTFY_URL, value: "https://ntfy.local.ejsadiarin.com"}
+            - {name: NTFY_URL, value: "http://ntfy.ntfy.svc.cluster.local"}
             - {name: REMINDER_CAP, value: "100"}
           readinessProbe:
             httpGet: {path: /health, port: 6972}   # never a route that queries the database

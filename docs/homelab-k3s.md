@@ -38,7 +38,7 @@ of it: it grows the cluster once a third machine, `zolt`, exists.
 | 3 | Secrets, Flux, controllers, storage, certificates, Gateways, tailnet, tunnel | Sections 7–14 | No |
 | 4 | Platform backups work, and the platform drill passes | **Done 2026-12-23**: backups run by themselves (detached volumes too, build guide 10.2), the daily check is on `sirius`, and the platform drill on the spare laptop `drill` passed ([`homelab-backup-restore.md`](./homelab-backup-restore.md), its run log) | No: the drill runs on a separate machine |
 | 5 | Syncthing and restic on `sirius` | **Done 2026-12-23**: section 3.2 steps 1 and 2 (its Verify table, first row). Steps 3 and 4 come with step 6, the timer with step 7 | No: `sirius` joins the vault as one more device |
-| 6 | `coredb` into CloudNativePG, then the coregateway stack (vault worker and journal on `sirius`), then ntfy | **CORE moved 2026-12-23**: 15.8 and 15.1–15.6 are done. So are 15.7 (2026-12-24) and 3.2 step 4 (2026-12-25). Left: 16.1 | Moves those services and their database: a short CORE outage at the database move; `homelab`'s vault becomes a receive-only copy |
+| 6 | `coredb` into CloudNativePG, then the coregateway stack (vault worker and journal on `sirius`), then ntfy | **CORE moved 2026-12-23**: 15.8 and 15.1–15.6 are done. So are 15.7 (2026-12-24) and 3.2 step 4 (2026-12-25). ntfy runs on the cluster since 2026-12-25 (16.1); left there: its Verify, then removing the Compose container | Moves those services and their database: a short CORE outage at the database move; `homelab`'s vault becomes a receive-only copy |
 | 7 | Immich, library copied to `sirius` | [`immich-migration.md`](./immich-migration.md) | An hour of Immich downtime |
 | 8 | Glance, BentoPDF, then Gitea | Sections 16.2–16.4 | Each is down for minutes, Gitea for its copy; their `*.local` names stop. Gitea waits for room on `homelab` (Immich's decommission frees it) |
 | 9 | The first full restore drill, then operate | [`homelab-backup-restore.md`](./homelab-backup-restore.md) section 4 in drill mode; then [`immich-k3s-backup-restore.md`](./immich-k3s-backup-restore.md), sections 17 and 19 | No: the drill runs on a separate machine |
@@ -86,7 +86,8 @@ say-so. Rules:
 **Since then** (2026-12-24): the platform runs on both nodes, and CORE runs on
 the cluster with its database, at `https://core.lab.ejsadiarin.com`, on the
 tailnet only. Its Compose containers on `homelab` are stopped and must stay so.
-Immich, Gitea, ntfy, Glance, BentoPDF and Traefik are still on Compose. The
+ntfy followed on 2026-12-25, at `https://ntfy.lab.ejsadiarin.com`.
+Immich, Gitea, Glance, BentoPDF and Traefik are still on Compose. The
 table below is the state before the build, kept because sections refer to it.
 
 Checked on `homelab` on 2026-12-13, and from the Compose restore drill onto
@@ -2838,8 +2839,8 @@ A downstream fails to boot if the JWKS URL is unreachable, so on a cold start
 its pods restart until the gateway is ready. That is expected and settles in
 under a minute.
 
-coreban also takes `NTFY_URL` and `NTFY_TOKEN`; point `NTFY_URL` at
-`http://ntfy.ntfy.svc.cluster.local` once section 16.1 is done. Its
+coreban also takes `NTFY_URL` (in its Deployment:
+`http://ntfy.ntfy.svc.cluster.local`, section 16.1) and `NTFY_TOKEN`. Its
 attachment cleaner runs inside `coreban-api` and deletes files of deleted
 notes from R2; it is safe on several replicas (each queued file is leased to
 one at a time).
@@ -2982,8 +2983,9 @@ What the files rely on:
    Cilium saw in the pod's own DNS answers. Pods that call no outside name have
    plain DNS. `*.` matches one label and `**.` any number.
 3. **Address ranges never match nodes or pods**, only what is outside the
-   cluster. ntfy on Compose listens on `homelab`, a node, so `coreban-api`
-   reaches it through `toEntities: [host, remote-node]` until 16.1.
+   cluster. A node needs `toEntities: [host, remote-node]`; a pod in another
+   namespace needs `toEndpoints` with that namespace and the pod's own port,
+   not the Service's (`coreban-api` to ntfy: 2586).
 4. **The kubelet's health checks always pass:** Cilium lets a node reach its
    own pods.
 5. **The services use the pooler; the vault worker and the gateway's `pg_dump`
@@ -2996,7 +2998,7 @@ Calls that leave the cluster, read from the code on 2026-12-24:
 |---|---|---|
 | corefinance API and worker | `api.frankfurter.dev`, exchange rates | By name |
 | `coreban-vault-worker` | R2, pages' attachments | By name |
-| `coreban-api` | R2; push services (Google, Mozilla, Apple, Microsoft); Reddit, for link previews; **any public https address, for calendar feeds**; ntfy | Port 443 anywhere except private ranges, plus the nodes for ntfy |
+| `coreban-api` | R2; push services (Google, Mozilla, Apple, Microsoft); Reddit, for link previews; **any public https address, for calendar feeds**; ntfy | Port 443 anywhere except private ranges, plus ntfy's pod |
 | The gateway | Its health checks call every address on the Services page. Only the built-in three exist | Add a rule with any service added there by hand, or it shows as offline |
 | coredraw, `coreban-journal`, coremcp, web | Nothing | – |
 
@@ -3456,7 +3458,9 @@ The manifests are in [`apps/ntfy/`](../apps/ntfy/). What differs from Compose:
   80; network policies use the pod's port.
 - **The route has no time limit**: phones hold one request open to listen.
 
-**1. Push the manifests.** The pod stays at `Init:0/1`, waiting.
+**1. Push the manifests.** The pod stays at `Init:0/1`, waiting. After ten
+minutes the Deployment reports `exceeded its progress deadline`, and the
+`rollout status` in step 2 repeats it. Harmless: look at the pod instead.
 
 **2. Copy the accounts** (the owner, on `orion`). ntfy is down from here until
 the pod is ready, about a minute:
@@ -3470,9 +3474,10 @@ the pod is ready, about a minute:
   [ "$(kubectl -n ntfy get pod "$pod" -o jsonpath='{.status.initContainerStatuses[0].state.running.startedAt}')" ] || { echo "STOP: the pod is not waiting for user.db"; exit 1; }
   ssh homelab 'cd ~/services/ntfy && docker compose stop' || exit 1
   want=$(ssh homelab 'sha256sum < ~/services/ntfy/etc/user.db')
-  ssh homelab 'cat ~/services/ntfy/etc/user.db' |
-    kubectl -n ntfy exec -i "$pod" -c wait-for-accounts -- sh -c 'cat > /var/lib/ntfy/user.db.new'
-  got=$(kubectl -n ntfy exec "$pod" -c wait-for-accounts -- sh -c 'sha256sum < /var/lib/ntfy/user.db.new')
+  # One command writes and prints the checksum: a lone `cat > file` that prints
+  # nothing wrote 0 bytes when its input came through ssh.
+  got=$(ssh homelab 'cat ~/services/ntfy/etc/user.db' |
+    kubectl -n ntfy exec -i "$pod" -c wait-for-accounts -- sh -c 'cat > /var/lib/ntfy/user.db.new && sha256sum < /var/lib/ntfy/user.db.new')
   [ -n "$want" ] && [ "$want" = "$got" ] || { echo "STOP: the copy differs. Go back: ssh homelab 'cd ~/services/ntfy && docker compose start'"; exit 1; }
   kubectl -n ntfy exec "$pod" -c wait-for-accounts -- mv /var/lib/ntfy/user.db.new /var/lib/ntfy/user.db
   kubectl -n ntfy rollout status deploy/ntfy --timeout=2m
@@ -3490,6 +3495,8 @@ the pod is ready, about a minute:
   and delete `NTFY_RESOLVE`.
 - On the phone: the ntfy app's server becomes `https://ntfy.lab.ejsadiarin.com`,
   same user, and the topics are subscribed again. Tailscale must be on.
+- In `,backup-homelab` (the owner edits it): its ntfy address becomes
+  `https://ntfy.lab.ejsadiarin.com`. It posts to the topic `backups`.
 
 **Going back**, until step 3: `docker compose start` in `~/services/ntfy` on
 `homelab`.
@@ -3503,8 +3510,8 @@ kubectl -n ntfy exec deploy/ntfy -- ntfy access           # the same users and r
 curl -sN -m 130 -u <user> https://ntfy.lab.ejsadiarin.com/coreban-test/json
 ```
 
-Anonymous users may write to the topic `backups`, a rule from before. If
-nothing uses it: `kubectl -n ntfy exec deploy/ntfy -- ntfy access --reset everyone backups`.
+Anonymous users may write to the topic `backups`: `,backup-homelab` uses it.
+Keep the rule while it does.
 
 ### 16.2 Glance
 
@@ -4013,13 +4020,13 @@ B2:
 | `~/services/coregateway/pgdata` | `coredb` (CloudNativePG, B2) |
 | `~/services/coregateway/backups` | The `coregateway-backups` volume (15.3) |
 | `~/services/gitea/data`, `gitea-db`, `backups` | `gitea-data`, `gitea-db` (16.4) |
-| `~/services/ntfy/cache` | `ntfy-data` (16.1) |
+| `~/services/ntfy/etc/user.db` | `ntfy-data` (16.1) |
 
 ```sh
 [ "$(hostname)" = homelab ] || echo "STOP: this is not homelab"
 sudo rm -rf ~/services/coregateway/pgdata ~/services/coregateway/backups \
   ~/services/gitea/data ~/services/gitea/gitea-db ~/services/gitea/backups \
-  ~/services/ntfy/cache
+  ~/services/ntfy/etc/user.db
 docker volume ls                                # leftovers of the stacks above: remove each, after a look
 ```
 

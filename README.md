@@ -8,7 +8,8 @@ the Docker Compose services that haven't moved to it yet.
 | | Where | Address |
 |---|---|---|
 | CORE ([coregateway](https://github.com/ejsadiarin/coregateway) and its services) and its database | Cluster | `core.lab.ejsadiarin.com` |
-| Immich, Gitea, ntfy, Glance, BentoPDF, behind Traefik | Compose on `homelab`, until each moves | `*.local.ejsadiarin.com` |
+| ntfy | Cluster | `ntfy.lab.ejsadiarin.com` |
+| Immich, Gitea, Glance, BentoPDF, behind Traefik | Compose on `homelab`, until each moves | `*.local.ejsadiarin.com` |
 
 Every address is on the tailnet only. The nodes are `sirius` (k3s server, i5,
 16 GB) and `homelab` (agent, N100, 12 GB). How far the move is:

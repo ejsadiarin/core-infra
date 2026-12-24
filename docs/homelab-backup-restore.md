@@ -226,7 +226,7 @@ order of work step 4):
 | Script | `/usr/local/bin/backup-check`, run as root by `backup-check.service` |
 | Timer | `backup-check.timer`, daily at 06:00, `Persistent=true` (a missed run happens at boot) |
 | Settings | `/etc/backup-check/env`, `root:root`, mode `600`: it holds the token. Not in Git |
-| ntfy login | User `backup-check` on the Compose ntfy, **write-only** to `homelab-backups` and nothing else, with one token |
+| ntfy login | User `backup-check`, **write-only** to `homelab-backups` and nothing else, with one token |
 
 Each layer that does not exist yet is skipped, not failed: CloudNativePG
 until its first `Cluster` appears, restic until `RESTIC_REPOSITORY` is set
@@ -236,13 +236,9 @@ CloudNativePG times are read from the `Backup` objects, not from the
 `Cluster` status: with the Barman Cloud plugin, the `Cluster`'s
 `lastSuccessfulBackup` fields are deprecated and stop updating.
 
-The address is in the env file, so ntfy's move is a one-line change:
-`https://ntfy.local.ejsadiarin.com` (the Compose ntfy) until ntfy moves into
-the cluster (build guide, section 16), then `https://ntfy.lab.ejsadiarin.com`.
-While it is the Compose ntfy, `NTFY_RESOLVE` sends the request to
-`homelab`'s LAN address: the tailnet rules let `sirius` reach `homelab` on
-port 6443 only, so `ntfy.local`'s tailnet address times out from `sirius`.
-Delete that line at the move.
+The address is in the env file: `https://ntfy.lab.ejsadiarin.com`, the ntfy in
+the cluster (build guide, section 16.1). `NTFY_RESOLVE` was for the Compose
+ntfy and is no longer needed.
 
 Give the restic timer an `OnFailure=` unit that posts to the same topic, so
 a failed nightly is reported the same morning.
@@ -253,9 +249,9 @@ puts the token in the pipe; without it, the token prints on screen and must
 be revoked (`ntfy token remove`):
 
 ```sh
-ssh homelab 'docker exec -e NTFY_PASSWORD="$(head -c 24 /dev/urandom | base64)" ntfy ntfy user add backup-check
-docker exec ntfy ntfy access backup-check homelab-backups write-only'
-ssh homelab 'docker exec ntfy ntfy token add backup-check 2>&1' | grep -o 'tk_[a-z0-9]*' \
+kubectl -n ntfy exec deploy/ntfy -- sh -c 'NTFY_PASSWORD="$(head -c 24 /dev/urandom | base64)" ntfy user add backup-check'
+kubectl -n ntfy exec deploy/ntfy -- ntfy access backup-check homelab-backups write-only
+kubectl -n ntfy exec deploy/ntfy -- ntfy token add backup-check 2>&1 | grep -o 'tk_[a-z0-9]*' \
   | ssh sirius 'umask 077; cat > ~/backup-check.token; wc -c < ~/backup-check.token'   # 33
 scp -r core-infra/scripts/backup-check sirius:
 ```
