@@ -6,7 +6,7 @@ kind: Kustomization
 resources:
   - coremcp.yaml
   - web.yaml
-#  - coredraw-api.yaml
+  - coredraw-api.yaml
 #  - corefinance.yaml            # with the label on the CronJob's pods
 #  - coreban-journal.yaml
 #  - coreban-vault-worker.yaml
