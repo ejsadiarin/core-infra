@@ -33,8 +33,7 @@ spec:
       toPorts:
         - ports: [{port: "443", protocol: TCP}]
 ---
-# Needs the label app: corefinance-worker on the CronJob's pods
-# (corefinance-worker.yaml, jobTemplate.spec.template.metadata.labels).
+# Selects the label on the CronJob's pods (corefinance-worker.yaml).
 apiVersion: cilium.io/v2
 kind: CiliumNetworkPolicy
 metadata:
