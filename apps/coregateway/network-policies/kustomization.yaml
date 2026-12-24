@@ -11,5 +11,5 @@ resources:
   - coreban-journal.yaml
   - coreban-vault-worker.yaml
   - coreban-api.yaml
-#  - coregateway-api.yaml
+  - coregateway-api.yaml
 #  - coredb.yaml
