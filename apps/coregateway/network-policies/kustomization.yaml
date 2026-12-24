@@ -8,7 +8,7 @@ resources:
   - web.yaml
   - coredraw-api.yaml
   - corefinance.yaml
-#  - coreban-journal.yaml
+  - coreban-journal.yaml
 #  - coreban-vault-worker.yaml
 #  - coreban-api.yaml
 #  - coregateway-api.yaml
