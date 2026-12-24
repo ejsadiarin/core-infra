@@ -38,7 +38,7 @@ of it: it grows the cluster once a third machine, `zolt`, exists.
 | 3 | Secrets, Flux, controllers, storage, certificates, Gateways, tailnet, tunnel | Sections 7–14 | No |
 | 4 | Platform backups work, and the platform drill passes | **Done 2026-12-23**: backups run by themselves (detached volumes too, build guide 10.2), the daily check is on `sirius`, and the platform drill on the spare laptop `drill` passed ([`homelab-backup-restore.md`](./homelab-backup-restore.md), its run log) | No: the drill runs on a separate machine |
 | 5 | Syncthing and restic on `sirius` | **Done 2026-12-23**: section 3.2 steps 1 and 2 (its Verify table, first row). Steps 3 and 4 come with step 6, the timer with step 7 | No: `sirius` joins the vault as one more device |
-| 6 | `coredb` into CloudNativePG, then the coregateway stack (vault worker and journal on `sirius`), then ntfy | **CORE moved 2026-12-23**: 15.8 and 15.1–15.6 are done. So are 15.7 (2026-12-24) and 3.2 step 4 (2026-12-25). ntfy runs on the cluster since 2026-12-25 (16.1); left there: its Verify, then removing the Compose container | Moves those services and their database: a short CORE outage at the database move; `homelab`'s vault becomes a receive-only copy |
+| 6 | `coredb` into CloudNativePG, then the coregateway stack (vault worker and journal on `sirius`), then ntfy | **CORE moved 2026-12-23**: 15.8 and 15.1–15.6 are done. So are 15.7 (2026-12-24) and 3.2 step 4 (2026-12-25). ntfy (16.1) followed on 2026-12-25: **step 6 is done** | Moves those services and their database: a short CORE outage at the database move; `homelab`'s vault becomes a receive-only copy |
 | 7 | Immich, library copied to `sirius` | [`immich-migration.md`](./immich-migration.md) | An hour of Immich downtime |
 | 8 | Glance, BentoPDF, then Gitea | Sections 16.2–16.4 | Each is down for minutes, Gitea for its copy; their `*.local` names stop. Gitea waits for room on `homelab` (Immich's decommission frees it) |
 | 9 | The first full restore drill, then operate | [`homelab-backup-restore.md`](./homelab-backup-restore.md) section 4 in drill mode; then [`immich-k3s-backup-restore.md`](./immich-k3s-backup-restore.md), sections 17 and 19 | No: the drill runs on a separate machine |
@@ -3498,8 +3498,13 @@ the pod is ready, about a minute:
 - In `,backup-homelab` (the owner edits it): its ntfy address becomes
   `https://ntfy.lab.ejsadiarin.com`. It posts to the topic `backups`.
 
-**Going back**, until step 3: `docker compose start` in `~/services/ntfy` on
-`homelab`.
+**4. Remove the Compose container**, once the Verify below passes and
+`ntfy-data` has a Longhorn backup: `docker compose down` in `~/services/ntfy` on
+`homelab`. Done on 2026-12-25; the folder stays until section 16.5.
+
+**Going back:** `docker compose up -d` in `~/services/ntfy` on `homelab`, then
+revert step 3's commit and its addresses. `user.db` there is the one from the
+day of the move.
 
 **Verify**
 
@@ -4005,7 +4010,7 @@ without `-v` keeps every named volume and bind-mounted folder:
 
 ```sh
 cd ~/services/traefik && docker compose down
-for d in ntfy glance bentopdf gitea; do (cd ~/services/$d && docker compose down); done
+for d in glance bentopdf gitea; do (cd ~/services/$d && docker compose down); done
 cd ~/personal/coregateway && docker compose down
 ```
 

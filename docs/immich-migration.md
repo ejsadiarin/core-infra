@@ -59,7 +59,7 @@ Versions, checked 2026-12-20:
 | Immich | `v3.4.1` | `<IMMICH_VERSION>`: the `v4.0.x` that Compose runs by then (section 3.8) |
 | Chart | none | `0.14.0`, made for v4 |
 | Postgres | 14.19 | 19.0. CloudNativePG 1.30 supports 15 to 19 |
-| VectorChord | 0.4.3 | 1.5.0. Immich v4 accepts 0.3 up to, not including, 2 |
+| VectorChord | 0.4.3 | 1.5.0. Immich v4 accepts 0.4 up to, not including, 2 (`v4.0.1` dropped 0.3) |
 
 The move and an Immich upgrade never happen together, so there are three
 steps, each proven before the next:
