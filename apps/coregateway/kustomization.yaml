@@ -22,3 +22,4 @@ resources:
   - coreban-vault-worker.yaml
   - coremcp.yaml
   - route.yaml
+  - network-policies

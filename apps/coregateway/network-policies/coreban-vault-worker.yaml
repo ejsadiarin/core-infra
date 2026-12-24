@@ -1,0 +1,27 @@
+# coreban-vault-worker serves nothing, so nobody may connect to it.
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: coreban-vault-worker
+  namespace: coregateway
+spec:
+  endpointSelector:
+    matchLabels: {app: coreban-vault-worker}
+  ingress:
+    - {}                                       # nothing: an empty rule allows no one
+  egress:
+    - toEndpoints:                             # DNS
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: kube-system
+            k8s:k8s-app: kube-dns
+      toPorts:
+        - ports: [{port: "53", protocol: ANY}]
+          rules:
+            dns: [{matchPattern: "*"}]         # lets toFQDNs below learn addresses
+    - toEndpoints:                             # straight to the database: its lock is a session lock
+        - matchLabels: {cnpg.io/cluster: coredb, cnpg.io/podRole: instance}
+      toPorts:
+        - ports: [{port: "5432", protocol: TCP}]
+    - toFQDNs: [{matchPattern: "**.r2.cloudflarestorage.com"}]   # pages' attachments
+      toPorts:
+        - ports: [{port: "443", protocol: TCP}]

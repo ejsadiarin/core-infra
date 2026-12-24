@@ -1,0 +1,25 @@
+# coremcp: agents reach it through the internal Gateway, and it calls only
+# CORE's gateway.
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: coremcp
+  namespace: coregateway
+spec:
+  endpointSelector:
+    matchLabels: {app: coremcp}
+  ingress:
+    - fromEntities: [ingress]                  # the internal Gateway
+      toPorts:
+        - ports: [{port: "8090", protocol: TCP}]
+  egress:
+    - toEndpoints:                             # DNS
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: kube-system
+            k8s:k8s-app: kube-dns
+      toPorts:
+        - ports: [{port: "53", protocol: ANY}]
+    - toEndpoints:                             # every read goes through the gateway
+        - matchLabels: {app: coregateway-api}
+      toPorts:
+        - ports: [{port: "8080", protocol: TCP}]

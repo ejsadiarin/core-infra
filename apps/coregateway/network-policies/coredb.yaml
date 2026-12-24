@@ -1,0 +1,49 @@
+# Who may connect to the database. Incoming only: the pods also need the API
+# server and B2 (WAL archiving), and a mistake there would stop backups.
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: coredb-pooler
+  namespace: coregateway
+spec:
+  endpointSelector:
+    matchLabels: {cnpg.io/poolerName: coredb-pooler-rw}
+  ingress:
+    - fromEndpoints:
+        - matchExpressions:
+            - {key: app, operator: In, values: [corefinance-api, coredraw-api, coreban-api, coreban-journal, coregateway-api, corefinance-worker]}
+      toPorts:
+        - ports: [{port: "5432", protocol: TCP}]
+---
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: coredb
+  namespace: coregateway
+spec:
+  endpointSelector:
+    matchLabels: {cnpg.io/cluster: coredb, cnpg.io/podRole: instance}
+  ingress:
+    - fromEndpoints:                           # each other, PgBouncer, and join or restore jobs
+        - matchLabels: {cnpg.io/cluster: coredb}
+      toPorts:
+        - ports:
+            - {port: "5432", protocol: TCP}
+            - {port: "8000", protocol: TCP}    # instance status
+    - fromEndpoints:
+        - matchExpressions:
+            - {key: app, operator: In, values: [coregateway-api, coreban-vault-worker]}
+      toPorts:
+        - ports: [{port: "5432", protocol: TCP}]
+    - fromEndpoints:                           # the operator
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: cnpg-system
+      toPorts:
+        - ports:
+            - {port: "5432", protocol: TCP}
+            - {port: "8000", protocol: TCP}
+    # The nodes: scripts/coredb-restore.sh runs on homelab, and a port-forward
+    # (migrations) comes from the pod's own node.
+    - fromEntities: [host, remote-node]
+      toPorts:
+        - ports: [{port: "5432", protocol: TCP}]

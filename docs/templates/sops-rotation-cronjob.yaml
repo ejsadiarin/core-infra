@@ -12,7 +12,7 @@
 # Flux cannot delay between reconciles, so the 15-minute gap has to live
 # somewhere: it lives in this sweeper.
 #
-# Prereqs (docs/templates/README.md section 1):
+# Prereqs (docs/templates/README.md):
 #   - core-infra with .sops.yaml at its root and the encrypted Secret
 #     apps/coregateway/gateway-jwt-keys.sops.yaml (from
 #     docs/templates/examples/sops-gateway-jwt-keys-secret.yaml)

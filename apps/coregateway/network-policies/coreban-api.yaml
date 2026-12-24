@@ -1,0 +1,56 @@
+# coreban-api. Its internet access is by address range, not by name: a user can
+# subscribe to a calendar at any public https address (internal/calfeed). The
+# same rule covers R2 (attachments), the browsers' push services (Google,
+# Mozilla, Apple, Microsoft) and Reddit (link previews).
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: coreban-api
+  namespace: coregateway
+spec:
+  endpointSelector:
+    matchLabels: {app: coreban-api}
+  ingress:
+    - fromEndpoints:
+        - matchLabels: {app: coregateway-api}
+      toPorts:
+        - ports: [{port: "6972", protocol: TCP}]
+  egress:
+    - toEndpoints:                             # DNS
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: kube-system
+            k8s:k8s-app: kube-dns
+      toPorts:
+        - ports: [{port: "53", protocol: ANY}]
+    - toEndpoints:                             # the gateway's signing keys (JWKS)
+        - matchLabels: {app: coregateway-api}
+      toPorts:
+        - ports: [{port: "8080", protocol: TCP}]
+    - toEndpoints:                             # the database, through PgBouncer
+        - matchLabels: {cnpg.io/poolerName: coredb-pooler-rw}
+      toPorts:
+        - ports: [{port: "5432", protocol: TCP}]
+    - toEndpoints:                             # the journal, forwarded
+        - matchLabels: {app: coreban-journal}
+      toPorts:
+        - ports: [{port: "6973", protocol: TCP}]
+    # ntfy, on Compose until section 16.1. It listens on homelab, a cluster
+    # node, and CIDR rules never match nodes, so this names the nodes.
+    # Goes with 16.1: then the ntfy namespace, port 80, takes its place.
+    - toEntities: [host, remote-node]
+      toPorts:
+        - ports: [{port: "443", protocol: TCP}]
+    # The internet over HTTPS, never the LAN or the tailnet.
+    - toCIDRSet:
+        - cidr: 0.0.0.0/0
+          except:
+            - 0.0.0.0/8
+            - 10.0.0.0/8
+            - 100.64.0.0/10                    # the tailnet
+            - 127.0.0.0/8
+            - 169.254.0.0/16
+            - 172.16.0.0/12
+            - 192.168.0.0/16                   # the LAN
+            - 224.0.0.0/3
+      toPorts:
+        - ports: [{port: "443", protocol: TCP}]

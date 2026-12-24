@@ -914,7 +914,7 @@ through this DNS. Save the values as
 
 ```yaml
 replicaCount: 2
-# The label network policies select for DNS (deploy/cilium-networkpolicy.yaml).
+# The label network policies select for DNS (section 15.7).
 k8sAppLabelOverride: kube-dns
 service:
   name: kube-dns
@@ -2966,116 +2966,58 @@ the cluster runs migrations
 
 ### 15.7 Network policy
 
-`docs/templates/cilium-networkpolicy.yaml` is the starting point: each downstream
-accepts ingress only from the gateway. Three things it needs in this cluster:
+One file per service in
+[`apps/coregateway/network-policies/`](../apps/coregateway/network-policies/).
+A policy closes everything it doesn't list, in each direction it has rules
+for. Its folder's `kustomization.yaml` says which are on and in what order the
+rest follow: **one per push**, each checked before the next.
 
-1. Fix the labels (`app: coregateway-api`, `app: corefinance-api`, …) and ports.
-2. Traffic that arrives through a Gateway does **not** carry the client pod's
-   identity. Cilium marks it as the reserved `ingress` entity. Once any policy
-   selects the gateway or web pods, they must allow it:
+What the files rely on:
 
-   ```yaml
-   apiVersion: cilium.io/v2
-   kind: CiliumNetworkPolicy
-   metadata:
-     name: edge-ingress
-     namespace: coregateway
-   spec:
-     endpointSelector:
-       matchExpressions:
-         - {key: app, operator: In, values: [coregateway-api, web]}
-     ingress:
-       - fromEntities: [ingress]
-       - fromEndpoints:                        # downstreams fetching JWKS
-           - matchLabels:
-               k8s:io.kubernetes.pod.namespace: coregateway
-         toPorts:
-           - ports: [{port: "8080", protocol: TCP}]
-   ```
+1. **Traffic through a Gateway has no pod's identity.** Cilium marks it as the
+   reserved `ingress` entity, so coremcp, web and the gateway allow
+   `fromEntities: [ingress]`.
+2. **Names need DNS with a `dns` rule.** `toFQDNs` knows only the addresses
+   Cilium saw in the pod's own DNS answers. Pods that call no outside name have
+   plain DNS. `*.` matches one label and `**.` any number.
+3. **Address ranges never match nodes or pods**, only what is outside the
+   cluster. ntfy on Compose listens on `homelab`, a node, so `coreban-api`
+   reaches it through `toEntities: [host, remote-node]` until 16.1.
+4. **The kubelet's health checks always pass:** Cilium lets a node reach its
+   own pods.
+5. **The services use the pooler; the vault worker and the gateway's `pg_dump`
+   use `coredb` itself.** `cnpg.io/cluster` is on both kinds of pod, so
+   `cnpg.io/podRole: instance` tells them apart.
 
-3. Database egress on every pod that has an egress policy. The services
-   go to the pooler's pods; the vault worker (and anything else on
-   `coredb-rw`) to the cluster's. The operator sets both labels:
+Calls that leave the cluster, read from the code on 2026-12-24:
 
-   ```yaml
-   egress:
-     - toEndpoints:
-         - matchLabels:
-             k8s:io.kubernetes.pod.namespace: coregateway
-             cnpg.io/poolerName: coredb-pooler-rw
-       toPorts:
-         - ports: [{port: "5432", protocol: TCP}]
-     - toEndpoints:                          # coreban-vault-worker only
-         - matchLabels:
-             k8s:io.kubernetes.pod.namespace: coregateway
-             cnpg.io/cluster: coredb
-       toPorts:
-         - ports: [{port: "5432", protocol: TCP}]
-   ```
+| Service | Calls | Rule |
+|---|---|---|
+| corefinance API and worker | `api.frankfurter.dev`, exchange rates | By name |
+| `coreban-vault-worker` | R2, pages' attachments | By name |
+| `coreban-api` | R2; push services (Google, Mozilla, Apple, Microsoft); Reddit, for link previews; **any public https address, for calendar feeds**; ntfy | Port 443 anywhere except private ranges, plus the nodes for ntfy |
+| The gateway | Its health checks call every address on the Services page. Only the built-in three exist | Add a rule with any service added there by hand, or it shows as offline |
+| coredraw, `coreban-journal`, coremcp, web | Nothing | – |
 
-   If you put a policy on the pooler's own pods, they need the second rule
-   to reach `coredb`.
+A new outside call in the code needs its rule here first.
 
-   A pod whose policy names hosts (`toFQDNs`, as coreban's in item 5) also
-   needs DNS through CoreDNS, with Cilium watching the answers:
+The database's policy covers incoming traffic only. Its pods also need the API
+server and B2, and a mistake there would stop the backups.
 
-   ```yaml
-   egress:
-     - toEndpoints:
-         - matchLabels:
-             k8s:io.kubernetes.pod.namespace: kube-system
-             k8s:k8s-app: kube-dns
-       toPorts:
-         - ports: [{port: "53", protocol: ANY}]
-           rules:
-             dns: [{matchPattern: "*"}]        # required for toFQDNs to learn addresses
-   ```
+**To turn one on:** uncomment its line, push, wait for Flux, then:
 
-4. `coreban-journal` takes requests from `coreban-api` only; nothing else
-   (the gateway included) talks to it. `coreban-api`'s egress, if it has a
-   policy, needs the reverse:
+```sh
+kubectl -n coregateway get cnp                     # VALID True
+# What was blocked, on each node (run it while you use the feature):
+for p in $(kubectl -n kube-system get pods -l k8s-app=cilium -o name); do
+  kubectl -n kube-system exec "$p" -c cilium-agent -- \
+    hubble observe -n coregateway --verdict DROPPED --last 50
+done
+```
 
-   ```yaml
-   apiVersion: cilium.io/v2
-   kind: CiliumNetworkPolicy
-   metadata:
-     name: coreban-journal
-     namespace: coregateway
-   spec:
-     endpointSelector:
-       matchLabels: {app: coreban-journal}
-     ingress:
-       - fromEndpoints:
-           - matchLabels: {app: coreban-api}
-         toPorts:
-           - ports: [{port: "6973", protocol: TCP}]
-   ```
-
-   Its own egress is the pooler, DNS and the gateway's JWKS (`coregateway-api`
-   on 8080); it calls nothing outside the cluster.
-
-5. coreban's egress also needs ntfy and R2
-   ([`coreban-attachments.md`](https://github.com/ejsadiarin/coregateway/blob/main/docs/deploy/coreban-attachments.md) section 6). The
-   cleaner and the upload check call R2 from the pod; the phone's own
-   uploads do not pass through the cluster:
-
-   ```yaml
-     - toFQDNs:
-         - matchPattern: "*.r2.cloudflarestorage.com"
-       toPorts:
-         - ports: [{port: "443", protocol: TCP}]
-     - toEndpoints:
-         - matchLabels:
-             k8s:io.kubernetes.pod.namespace: ntfy
-       toPorts:
-         - ports: [{port: "80", protocol: TCP}]
-   ```
-
-6. `coremcp` takes traffic from the edge only and talks only to the
-   gateway and DNS; its policy is in [`coremcp.md`](https://github.com/ejsadiarin/coregateway/blob/main/docs/coremcp.md).
-
-Apply policies last, one at a time, and watch for drops with
-`hubble observe -n coregateway --verdict DROPPED`.
+**To turn one off**, revert the commit and push. In a hurry, also
+`kubectl -n coregateway delete cnp <name>`, which works at once; without the
+revert, Flux brings it back.
 
 **Verify**
 
@@ -3088,7 +3030,8 @@ curl -s -o /dev/null -w '%{http_code}\n' https://core.ejsadiarin.com   # 404: no
 # fall through to the web pod:
 curl -s https://core.lab.ejsadiarin.com/.well-known/jwks.json | head -c 15   # HTML, not JSON
 # Browser: log in, open the budget page, check the cookie is Secure and HttpOnly
-# Deny test from deploy/README.md section 3: a debug pod curling corefinance directly must time out
+# Deny test: the web pod may not reach corefinance (its policy, or web's, is on):
+#   kubectl -n coregateway exec deploy/web -- wget -T 4 -O /dev/null http://corefinance-api.coregateway.svc.cluster.local:6969/health   # times out
 # Attachments: coreban-attachments.md section 8 (log line, private bucket, CORS, phone check)
 ```
 
@@ -5024,7 +4967,7 @@ streaming.
 
 **Signing-key rotation.** The PR-based rotation jobs are ready in
 `docs/templates/sops-rotation-cronjob.yaml`. Follow
-[`docs/templates/README.md`](./templates/README.md) section 1 once
+[`docs/templates/README.md`](./templates/README.md) once
 the platform has been stable for a few weeks.
 
 **Login in front of open dashboards.** Cilium's Gateway API has no

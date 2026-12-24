@@ -1,0 +1,48 @@
+# coregateway-api: the front door. The services fetch its signing keys, and
+# coremcp reads through it.
+# Its health checks call every address on the Services page. The built-in three
+# are below; one added by hand shows as offline until it has a rule here.
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: coregateway-api
+  namespace: coregateway
+spec:
+  endpointSelector:
+    matchLabels: {app: coregateway-api}
+  ingress:
+    - fromEntities: [ingress]                  # the internal Gateway
+      toPorts:
+        - ports: [{port: "8080", protocol: TCP}]
+    - fromEndpoints:
+        - matchExpressions:
+            - {key: app, operator: In, values: [corefinance-api, coredraw-api, coreban-api, coreban-journal, coremcp]}
+      toPorts:
+        - ports: [{port: "8080", protocol: TCP}]
+  egress:
+    - toEndpoints:                             # DNS
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: kube-system
+            k8s:k8s-app: kube-dns
+      toPorts:
+        - ports: [{port: "53", protocol: ANY}]
+    - toEndpoints:                             # the database, through PgBouncer
+        - matchLabels: {cnpg.io/poolerName: coredb-pooler-rw}
+      toPorts:
+        - ports: [{port: "5432", protocol: TCP}]
+    - toEndpoints:                             # pg_dump, for its backups
+        - matchLabels: {cnpg.io/cluster: coredb, cnpg.io/podRole: instance}
+      toPorts:
+        - ports: [{port: "5432", protocol: TCP}]
+    - toEndpoints:                             # the services it proxies to and health-checks
+        - matchLabels: {app: corefinance-api}
+      toPorts:
+        - ports: [{port: "6969", protocol: TCP}]
+    - toEndpoints:
+        - matchLabels: {app: coredraw-api}
+      toPorts:
+        - ports: [{port: "6971", protocol: TCP}]
+    - toEndpoints:
+        - matchLabels: {app: coreban-api}
+      toPorts:
+        - ports: [{port: "6972", protocol: TCP}]

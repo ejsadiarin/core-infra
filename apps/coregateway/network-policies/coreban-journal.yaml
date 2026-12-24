@@ -1,0 +1,30 @@
+# coreban-journal: the only pods that touch the journal. Only coreban-api may
+# ask it for anything, and it can reach nothing outside the cluster.
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: coreban-journal
+  namespace: coregateway
+spec:
+  endpointSelector:
+    matchLabels: {app: coreban-journal}
+  ingress:
+    - fromEndpoints:
+        - matchLabels: {app: coreban-api}
+      toPorts:
+        - ports: [{port: "6973", protocol: TCP}]
+  egress:
+    - toEndpoints:                             # DNS
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: kube-system
+            k8s:k8s-app: kube-dns
+      toPorts:
+        - ports: [{port: "53", protocol: ANY}]
+    - toEndpoints:                             # the gateway's signing keys (JWKS)
+        - matchLabels: {app: coregateway-api}
+      toPorts:
+        - ports: [{port: "8080", protocol: TCP}]
+    - toEndpoints:                             # the database, through PgBouncer
+        - matchLabels: {cnpg.io/poolerName: coredb-pooler-rw}
+      toPorts:
+        - ports: [{port: "5432", protocol: TCP}]

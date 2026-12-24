@@ -1,0 +1,15 @@
+# One policy per push, in this order, checking each: docs/homelab-k3s.md 15.7.
+# Least harmful first, the database last. A commented line is a draft: not
+# applied.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - coremcp.yaml
+#  - web.yaml
+#  - coredraw-api.yaml
+#  - corefinance.yaml            # with the label on the CronJob's pods
+#  - coreban-journal.yaml
+#  - coreban-vault-worker.yaml
+#  - coreban-api.yaml
+#  - coregateway-api.yaml
+#  - coredb.yaml

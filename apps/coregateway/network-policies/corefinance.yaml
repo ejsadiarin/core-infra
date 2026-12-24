@@ -1,0 +1,63 @@
+# The API and the nightly worker. Both fetch exchange rates.
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: corefinance-api
+  namespace: coregateway
+spec:
+  endpointSelector:
+    matchLabels: {app: corefinance-api}
+  ingress:
+    - fromEndpoints:
+        - matchLabels: {app: coregateway-api}
+      toPorts:
+        - ports: [{port: "6969", protocol: TCP}]
+  egress:
+    - toEndpoints:                             # DNS
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: kube-system
+            k8s:k8s-app: kube-dns
+      toPorts:
+        - ports: [{port: "53", protocol: ANY}]
+          rules:
+            dns: [{matchPattern: "*"}]         # lets toFQDNs below learn addresses
+    - toEndpoints:                             # the gateway's signing keys (JWKS)
+        - matchLabels: {app: coregateway-api}
+      toPorts:
+        - ports: [{port: "8080", protocol: TCP}]
+    - toEndpoints:                             # the database, through PgBouncer
+        - matchLabels: {cnpg.io/poolerName: coredb-pooler-rw}
+      toPorts:
+        - ports: [{port: "5432", protocol: TCP}]
+    - toFQDNs: [{matchName: "api.frankfurter.dev"}]   # exchange rates
+      toPorts:
+        - ports: [{port: "443", protocol: TCP}]
+---
+# Needs the label app: corefinance-worker on the CronJob's pods
+# (corefinance-worker.yaml, jobTemplate.spec.template.metadata.labels).
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: corefinance-worker
+  namespace: coregateway
+spec:
+  endpointSelector:
+    matchLabels: {app: corefinance-worker}
+  ingress:
+    - {}                                       # nothing: an empty rule allows no one
+  egress:
+    - toEndpoints:                             # DNS
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: kube-system
+            k8s:k8s-app: kube-dns
+      toPorts:
+        - ports: [{port: "53", protocol: ANY}]
+          rules:
+            dns: [{matchPattern: "*"}]         # lets toFQDNs below learn addresses
+    - toEndpoints:                             # the database, through PgBouncer
+        - matchLabels: {cnpg.io/poolerName: coredb-pooler-rw}
+      toPorts:
+        - ports: [{port: "5432", protocol: TCP}]
+    - toFQDNs: [{matchName: "api.frankfurter.dev"}]   # exchange rates
+      toPorts:
+        - ports: [{port: "443", protocol: TCP}]

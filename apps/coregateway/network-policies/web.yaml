@@ -1,0 +1,16 @@
+# web: static files behind the internal Gateway. It calls nothing: /api goes
+# straight to coregateway-api (route.yaml), not through this nginx.
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: web
+  namespace: coregateway
+spec:
+  endpointSelector:
+    matchLabels: {app: web}
+  ingress:
+    - fromEntities: [ingress]                  # the internal Gateway
+      toPorts:
+        - ports: [{port: "80", protocol: TCP}]
+  egress:
+    - {}                                       # nothing: an empty rule allows no one
