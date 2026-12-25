@@ -1,0 +1,13 @@
+[Unit]
+Description=Back up the Immich library to B2 and check it (homelab-backup-restore.md 2.5)
+Wants=network-online.target
+After=network-online.target
+OnFailure=backup-alert@%N.service
+
+[Service]
+Type=oneshot
+User=ejs
+Nice=10
+IOSchedulingClass=idle
+TimeoutStartSec=6h
+ExecStart=/usr/local/bin/backup-photos

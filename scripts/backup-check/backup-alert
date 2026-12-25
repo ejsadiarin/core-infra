@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# backup-alert <unit>: posts to ntfy that a systemd unit failed. Started by
+# OnFailure=. Never sends the log: it can hold file names.
+set -uo pipefail
+. /etc/backup-check/env
+curl -fsS -m 20 --retry 5 --retry-delay 20 --retry-all-errors -o /dev/null \
+  -H "Authorization: Bearer $NTFY_TOKEN" \
+  -H "Title: ${1:?unit} failed on $(hostname)" -H "Priority: high" -H "Tags: warning" \
+  --data-binary "Look on $(hostname): journalctl -u $1 -n 40" "$NTFY_URL/${NTFY_TOPIC:-homelab-backups}"

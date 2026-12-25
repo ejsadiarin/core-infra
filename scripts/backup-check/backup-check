@@ -4,7 +4,7 @@
 # stale or failed. Reads /etc/backup-check/env (see env.example).
 #
 # Every layer that does not exist yet is skipped, not failed: CloudNativePG
-# until a Cluster exists, restic until RESTIC_REPOSITORY is set.
+# until a Cluster exists, restic until RESTIC_ENV is set.
 #
 # Test from the laptop, read-only and without posting:
 #   ENV_FILE=/dev/null KUBECTL=kubectl DRY_RUN=1 ./backup-check
@@ -85,14 +85,17 @@ else
 fi
 
 # --- restic: once the job runs on sirius (homelab-k3s.md section 3.2)
-if [ -n "${RESTIC_REPOSITORY:-}" ]; then
-  if j=$(restic snapshots --host "${RESTIC_HOST:-sirius}" --latest 1 --json 2>&1); then
-    check_fresh "restic snapshot" "$(jq -r '.[-1].time // empty' <<<"$j")" "$MAX_H"
+# As the owner of the env file, not as root: root should not run a user's file.
+if [ -n "${RESTIC_ENV:-}" ]; then
+  ru=$(stat -c %U "$RESTIC_ENV")
+  restic_as() { runuser -u "$ru" -- env HOME="$(getent passwd "$ru" | cut -d: -f6)" bash -c '. "$1" && shift && exec restic "$@"' _ "$RESTIC_ENV" "$@"; }
+  if j=$(restic_as snapshots --no-lock --host sirius --tag photos --latest 1 --json 2>/dev/null); then
+    check_fresh "restic, the photos" "$(jq -r 'map(.time) | max // empty' <<<"$j")" "$MAX_H"
   else
-    fail "restic: cannot list snapshots: $(tail -1 <<<"$j")"
+    fail "restic: cannot list snapshots"
   fi
   if [ "$(date +%u)" = 7 ]; then
-    restic check --read-data-subset=5% >/dev/null 2>&1 || fail "restic: check --read-data-subset=5% failed"
+    restic_as check --retry-lock 15m --read-data-subset=5% >/dev/null 2>&1 || fail "restic: check --read-data-subset=5% failed"
   fi
 else
   note "restic: not set up, skipped"

@@ -1066,8 +1066,7 @@ something after it, such as a checksum, and compare it.
 
 Still to do:
 
-1. A nightly timer for `scripts/backup-photos` on `sirius`, and restic in the
-   daily check. `,backup-homelab` stays on `homelab` for Gitea, without Immich.
+1. `,backup-homelab` stays on `homelab` for Gitea and the vault, without Immich.
 2. `database.yaml` in its recovery form, so that a rebuild restores from B2
    ([`homelab-backup-restore.md`](./homelab-backup-restore.md) section 2.2).
    Today it would create an empty database.

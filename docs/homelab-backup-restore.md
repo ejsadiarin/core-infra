@@ -75,7 +75,7 @@ that can destroy data starts with a hostname guard. **Agents: read
 | Volumes | Every Longhorn volume (ntfy, gateway dumps, Gitea, Grafana, ML cache) | Longhorn backups | `…/longhorn` | 02:30 | 14 | A day |
 | Volume records | Longhorn's PVs, PVCs, volumes, recurring jobs | Longhorn system backup | `…/longhorn` | 03:15 | 7 | A day |
 | Feed attachments | Images and videos in coreban's Feed | **None yet**: R2 holds the only copy ([`coreban-attachments.md`](https://github.com/ejsadiarin/coregateway/blob/main/docs/deploy/coreban-attachments.md) section 10) | – | – | – | Everything in the bucket |
-| Immich library, on `sirius` | Every file | restic (`scripts/backup-photos`) | The restic bucket | By hand; 03:00 once it has a timer | Until pruned | Since the last run |
+| Immich library, on `sirius` | Every file | restic (`backup-photos`, 2.5) | The restic bucket | 03:00 | Until pruned | A day (the phone keeps new photos) |
 | `~/vault`, and Gitea's dumps on `homelab` | Host files | restic (`,backup-homelab`, on `homelab`) | The restic bucket | By hand | Until pruned | Since the last run |
 | Cluster state | Every Kubernetes object | k3s etcd snapshots | `…/etcd` | Every 6 h | 7 days | 6 hours; used by path B only |
 
@@ -215,7 +215,7 @@ shows the server unreachable.
 | CloudNativePG | For `coredb`, Immich and `gitea-db`: no `Backup` in phase `completed` newer than 26 hours, or the cluster's `ContinuousArchiving` condition is not `True` |
 | Longhorn volumes | Any volume's newest backup is older than 26 hours (`kubectl -n longhorn-system get backups.longhorn.io`) |
 | Longhorn system | No `SystemBackup` in state `Ready` newer than 26 hours |
-| restic | `restic snapshots --host sirius --latest 1` is older than 26 hours |
+| restic | The newest `photos` snapshot from `sirius` is older than 26 hours |
 | restic data | Sundays only: `restic check --read-data-subset=5%` fails |
 
 It lives in `core-infra/scripts/backup-check`: the script, its unit and
@@ -308,13 +308,43 @@ prints one pass/fail list. Run it on the laptop before anything risky:
 |---|---|
 | Databases | A CloudNativePG base backup of every `Cluster` |
 | Volumes | Longhorn's `nightly-b2`, a check that every volume has a new backup, then `nightly-system` |
-| Host files | `,backup-homelab` and `,verify-backup` over SSH, on `homelab`. Not the Immich library: run `~/backup-photos` on `sirius` for that |
+| Host files | `,backup-homelab` and `,verify-backup` over SSH, on `homelab`. Not the Immich library: run `backup-photos` on `sirius` for that |
 | etcd | Only its age: k3s snapshots it every 6 hours |
 
 Each run counts towards what Longhorn keeps (14 volume and 7 system backups),
 so every extra run shortens that history by a night. It is not a restore
 script: that is section 7's `homelab-restore`, written after the first full
 drill.
+
+### 2.5 The photos, every night: `backup-photos`
+
+`backup-photos.timer` on `sirius` starts it at 03:00, an hour after Immich's own
+database dump, so the dump is in it. It backs the library up with restic, then
+proves the snapshot. Two things report a failure:
+
+- **At once:** `backup-photos.service` failing starts `backup-alert@`, which posts
+  to `homelab-backups`. It never sends the log, which can hold file names.
+- **At 06:00:** the daily check (2.3) finds no fresh snapshot. This also catches
+  a timer that never ran.
+
+Without the restic password or the B2 key it stops and says which one is
+missing; both come from the off-site store.
+
+Install or update everything in `scripts/backup-check` on `sirius` (safe to
+run again):
+
+```sh
+rsync -a --delete scripts/backup-check/ sirius:backup-install/   # on orion, from the repository
+sudo bash ~/backup-install/install                       # on sirius
+```
+
+**Verify**
+
+```sh
+sudo systemctl start backup-photos.service && journalctl -u backup-photos -n 3 -o cat   # BACKUP OK
+sudo systemctl start backup-check.service && journalctl -u backup-check -n 12 -o cat    # "restic, the photos: 0 h old"
+sudo systemctl start backup-alert@test.service           # the phone: "test failed on sirius"
+```
 
 ---
 
@@ -612,8 +642,9 @@ Run the whole pass bar (section 3).
 1. The database lineages (2.2): set each database's read side
    (`externalClusters…serverName`) to the lineage its write side has used
    since stage 6. Commit.
-2. The restic timer on `sirius` ([`homelab-k3s.md`](./homelab-k3s.md)
-   section 3.2 step 2) and the daily check (2.3). One manual run of each.
+2. The nightly photo backup, the daily check and the failure alert on
+   `sirius`: 2.5, one command. It stops if the restic credentials or the ntfy
+   token are not back in place (stage 0). Then 2.5's Verify.
 3. The run log.
 
 **drill**, once it passes, or when it is abandoned:
