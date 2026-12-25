@@ -82,9 +82,9 @@ and `~/services/restic/restic-password` on `homelab`:
 
 | Value | Variable |
 |---|---|
-| B2 key ID | `AWS_ACCESS_KEY_ID` |
-| B2 application key | `AWS_SECRET_ACCESS_KEY` |
-| Repository address | `RESTIC_REPOSITORY` (`s3:s3.<region>.backblazeb2.com/<bucket>`) |
+| Access key ID (B2's `keyID`) | `AWS_ACCESS_KEY_ID` |
+| Secret access key (B2's `applicationKey`) | `AWS_SECRET_ACCESS_KEY` |
+| Restic repository | `RESTIC_REPOSITORY` (`s3:s3.<region>.backblazeb2.com/<bucket>`) |
 | Repository password | The single line in `restic-password` |
 
 **Collect all four without logging in to `homelab`.** This is the first test
@@ -94,7 +94,7 @@ are on `homelab`, a dead `homelab` means the backup cannot be opened.
 
 If you cannot produce them from somewhere else, stop here and fix that first:
 put the four values in a password manager that does not run on `homelab`, and
-keep a printed copy. The B2 key can be re-created in the Backblaze console.
+keep a printed copy. The access keys can be re-created in the Backblaze console.
 The repository password cannot be recovered by anyone.
 
 To check the variable names without printing the values (on `homelab`):
@@ -186,8 +186,8 @@ sudoedit /etc/restic/restic-env
 ```
 
 ```sh
-export AWS_ACCESS_KEY_ID=<B2 key ID>
-export AWS_SECRET_ACCESS_KEY=<B2 application key>
+export AWS_ACCESS_KEY_ID=<access key ID>
+export AWS_SECRET_ACCESS_KEY=<secret access key>
 export RESTIC_REPOSITORY=s3:s3.<region>.backblazeb2.com/<bucket>
 export RESTIC_PASSWORD_FILE=/etc/restic/restic-password
 ```

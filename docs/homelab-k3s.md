@@ -4404,7 +4404,7 @@ about the Feed (2026-12-23). None blocks the migration:
 - the k3s server token and `sirius`'s `config.yaml`
 - the B2 application key
 - the tunnel credentials JSON
-- the restic repository password, its B2 key and the repository address
+- the restic repository, its password, access key ID and secret access key
 - the GPG key that opens `~/.password-store`: only to read the old store from its backups, since it is no longer used
 
 "Off-site" means off every node, `sirius` included. The restic values live

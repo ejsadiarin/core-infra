@@ -340,7 +340,7 @@ A failure is reported twice:
 - **At 06:00:** the daily check (2.3) finds no fresh snapshot. This also catches
   a timer that never ran.
 
-Without the restic password or the B2 key they stop and say which one is
+Without the restic password or the access keys they stop and say which one is
 missing; both come from the off-site store.
 
 Install or update, on both machines (safe to run again; each gets its own jobs):
@@ -437,7 +437,8 @@ kubectl -n immich exec deploy/immich-server -- bash -c 'timeout 5 bash -c "</dev
 Needed in hand before anything else. From the off-site store:
 
 - the cluster age key (`cluster.agekey`);
-- restic: repository address, password, B2 key ID and key;
+- restic: the restic repository (`s3:…`), its password, the access key ID and
+  the secret access key (Backblaze calls them `keyID` and `applicationKey`);
 - real mode only: the k3s server token is **not** needed (path A makes a new
   cluster with a new token). Store the new one when stage 3 prints it.
 
@@ -455,12 +456,20 @@ printf 'Cluster age key (AGE-SECRET-KEY-1…): '; read -rs K; echo
 R=$(printf '%s\n' "$K" | age-keygen -y 2>&1); unset K
 [ "$R" = "$(grep -o 'age1[0-9a-z]*' core-infra/.sops.yaml | head -1)" ] && echo "age key matches" || echo "NO MATCH: $R"
 unset R
-RESTIC_REPOSITORY=… RESTIC_PASSWORD=… B2_ACCOUNT_ID=… B2_ACCOUNT_KEY=… \
-  restic snapshots --latest 3                        # the newest snapshots, from sirius
+
+printf 'Restic repository: '; read -rs RESTIC_REPOSITORY; echo
+printf 'Restic password: '; read -rs RESTIC_PASSWORD; echo
+printf 'Access key ID: '; read -rs AWS_ACCESS_KEY_ID; echo
+printf 'Secret access key: '; read -rs AWS_SECRET_ACCESS_KEY; echo
+export RESTIC_REPOSITORY RESTIC_PASSWORD AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY
+restic --no-lock snapshots --latest 1 --compact      # keep this terminal: stage 2 uses the same four
 ```
 
-**Verify:** the key matches, and restic lists a snapshot from the last two
-days.
+The names are `AWS_…` because the repository is an `s3:` address: with
+`B2_ACCOUNT_ID` and `B2_ACCOUNT_KEY`, restic says `no credentials found`.
+
+**Verify:** the key matches, and restic lists a `photos`, a `vault` and a
+`gitea` snapshot from the last two days.
 
 ### 4.3 Stage 1: hosts
 

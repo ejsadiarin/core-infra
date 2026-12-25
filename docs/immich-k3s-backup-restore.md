@@ -562,7 +562,7 @@ its backup runs.
 
 | Secret | Needed for | Lives in |
 |---|---|---|
-| restic: B2 key ID, application key, repository address, password | The library (6.3, 6.4) | `sirius`, **and** the off-site store (main guide, section 2) |
+| restic: the restic repository, its password, access key ID, secret access key | The library (6.3, 6.4) | `sirius`, **and** the off-site store (main guide, section 2) |
 | Cluster age key | Decrypting every secret in Git, including the two below | The off-site store (main guide, sections 2 and 7) |
 | `b2-cnpg` (B2 key for the cluster bucket) | The database from B2 (6.2) | Git, sops-encrypted |
 | `immich-db-owner` (database password) | Immich reaching a restored database | Git, sops-encrypted |
