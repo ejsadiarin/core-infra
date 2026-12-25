@@ -5,7 +5,7 @@ resources:
   - secrets.sops.yaml
   - library.yaml
   - database.yaml
-  # Only once the database holds the dump from Compose (docs/immich-migration.md
-  # section 6.3): on an empty one Immich would start as a new install.
-  # - release.yaml
-  # - route.yaml
+  # On an empty database Immich starts as a new install: after a loss, restore
+  # it first (docs/immich-k3s-backup-restore.md) with these two commented out.
+  - release.yaml
+  - route.yaml
