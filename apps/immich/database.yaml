@@ -1,0 +1,74 @@
+# Immich's Postgres, on sirius beside the library. One instance: without sirius
+# there is no library either. docs/immich-migration.md section 5.
+apiVersion: barmancloud.cnpg.io/v1
+kind: ObjectStore
+metadata:
+  name: immich-b2
+  namespace: immich
+spec:
+  retentionPolicy: 30d
+  configuration:
+    destinationPath: s3://ejsadiarin-k3s-homelab-cluster/cnpg/immich
+    endpointURL: https://s3.us-east-005.backblazeb2.com
+    s3Credentials:
+      accessKeyId: {name: b2-cnpg, key: ACCESS_KEY_ID}
+      secretAccessKey: {name: b2-cnpg, key: ACCESS_SECRET_KEY}
+    wal:
+      compression: gzip
+---
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: immich-database
+  namespace: immich
+  annotations:
+    kustomize.toolkit.fluxcd.io/prune: disabled
+spec:
+  instances: 1
+  imageName: ghcr.io/cloudnative-pg/postgresql:19.0-standard-trixie   # includes pgvector
+  storage:
+    storageClass: local-path-retain
+    size: 20Gi
+  affinity:
+    nodeSelector: {kubernetes.io/hostname: sirius}
+  postgresql:
+    shared_preload_libraries: ["vchord.so"]
+    extensions:                          # VectorChord, mounted from its own image
+      - name: vchord
+        image:
+          reference: ghcr.io/pgsty/cnpg/vchord:1.5.0-19   # <VectorChord>-<Postgres major>
+  bootstrap:                             # empty: the dump from Compose is loaded once, by hand
+    initdb:
+      database: immich
+      owner: immich
+      secret: {name: immich-db-owner}
+      dataChecksums: true
+  managed:
+    roles:
+      - name: immich                     # Immich creates and updates extensions itself
+        ensure: present
+        login: true
+        superuser: true
+        passwordSecret: {name: immich-db-owner}
+  plugins:
+    - name: barman-cloud.cloudnative-pg.io
+      isWALArchiver: true
+      parameters:
+        barmanObjectName: immich-b2
+        serverName: immich-database
+  resources:
+    requests: {memory: 512Mi, cpu: 100m}
+    limits: {memory: 2Gi}
+---
+apiVersion: postgresql.cnpg.io/v1
+kind: ScheduledBackup
+metadata:
+  name: immich-database-daily
+  namespace: immich
+spec:
+  schedule: "0 45 19 * * *"              # 03:45 in Manila: six fields, seconds first, in UTC
+  immediate: true                        # the first one now: the 06:00 check wants one from the last 26 h
+  cluster: {name: immich-database}
+  method: plugin
+  pluginConfiguration:
+    name: barman-cloud.cloudnative-pg.io

@@ -1,0 +1,11 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - namespace.yaml
+  - secrets.sops.yaml
+  - library.yaml
+  - database.yaml
+  # Only once the database holds the dump from Compose (docs/immich-migration.md
+  # section 6.3): on an empty one Immich would start as a new install.
+  # - release.yaml
+  # - route.yaml

@@ -1,0 +1,51 @@
+# Immich, from its own chart. docs/immich-migration.md section 7.
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: OCIRepository
+metadata:
+  name: immich
+  namespace: immich
+spec:
+  interval: 12h
+  url: oci://ghcr.io/immich-app/immich-charts/immich
+  ref: {tag: 0.14.0}
+---
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: immich
+  namespace: immich
+spec:
+  interval: 30m
+  chartRef: {kind: OCIRepository, name: immich}
+  values:
+    controllers:                         # applied to every Immich component
+      main:
+        containers:
+          main:
+            image: {tag: v4.0.1}         # bump deliberately
+            env:
+              TZ: Asia/Manila
+              DB_HOSTNAME: immich-database-rw
+              DB_DATABASE_NAME: immich
+              DB_USERNAME:
+                valueFrom: {secretKeyRef: {name: immich-db-owner, key: username}}
+              DB_PASSWORD:
+                valueFrom: {secretKeyRef: {name: immich-db-owner, key: password}}
+    immich:
+      persistence:
+        library: {existingClaim: immich-library}
+    valkey:
+      enabled: true
+    server:
+      controllers:
+        main:
+          strategy: Recreate             # one writer on the library
+          pod:
+            nodeSelector: {kubernetes.io/hostname: sirius}   # where the library is
+          containers:
+            main:
+              resources:
+                requests: {cpu: 200m, memory: 512Mi}
+                limits: {memory: 3Gi}
+    machine-learning:
+      enabled: false                     # machine learning is off in Immich's own settings
