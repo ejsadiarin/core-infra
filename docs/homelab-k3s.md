@@ -642,6 +642,10 @@ as today, until that guide's decommission step retires it. The first run from
 `sirius` reads the whole library once, because restic finds its previous
 snapshot by host name; nothing is uploaded twice.
 
+**Since 2026-12-25** three jobs from this repository do this instead of
+`,backup-homelab` ([`homelab-backup-restore.md`](./homelab-backup-restore.md)
+section 2.5). The rest of this step is how it was before.
+
 `~/.password-store` is not copied to `sirius`: it is out of date and no
 longer used (decided 2026-12-23). `,backup-homelab` keeps backing it up from
 `homelab` (it is one of the job's targets, in snapshot `c6105444` of
@@ -4366,8 +4370,8 @@ worth bringing back: they watch the cluster from outside it.
 | Longhorn volumes | `RecurringJob nightly-b2` | `…/longhorn` | Nightly, keep 14 |
 | Longhorn's volume records | `RecurringJob nightly-system` (section 10.2) | `…/longhorn` | Nightly, keep 7 |
 | Immich database | CloudNativePG + Barman Cloud plugin | `…/cnpg/immich` | Continuous WAL, daily base |
-| Immich media | The restic job (`,backup-homelab`): on `homelab` today, on `sirius` once the library moves (section 3.2) | Existing restic bucket | By hand today; nightly once the timer from [`immich-restore-drill.md`](./immich-restore-drill.md) section 12 is installed |
-| `~/vault` | Syncthing copies on the laptop, the phone and `homelab` (receive-only, 90 days of versions); the restic job (section 3.2 step 2) | Those devices; the restic bucket | Syncthing continuous; restic nightly with the library |
+| Immich media | restic, `backup-photos` on `sirius` ([`homelab-backup-restore.md`](./homelab-backup-restore.md) section 2.5) | Existing restic bucket | 03:00 |
+| `~/vault` | Syncthing copies on the laptop, the phone and `homelab` (receive-only, 90 days of versions); restic, `backup-vault` on `sirius` | Those devices; the restic bucket | Syncthing continuous; restic at 03:40 |
 | coreban attachments | None yet: R2 holds the only copy | R2 `coreban-attachments` | [`coreban-attachments.md`](https://github.com/ejsadiarin/coregateway/blob/main/docs/deploy/coreban-attachments.md) section 10 |
 | `coredb` | CloudNativePG + Barman Cloud plugin, as for Immich (on Neon: Neon's own history); plus the gateway's own `pg_dump`, last three kept ([`coredb-backup-restore.md`](https://github.com/ejsadiarin/coregateway/blob/main/docs/deploy/coredb-backup-restore.md)) | `…/cnpg/coredb`; PVC `coregateway-backups`, so also in Longhorn's B2 backup | Continuous WAL, daily base; `pg_dump` nightly 02:00 Asia/Manila, and **Back up now** |
 | Gitea | Repositories: Longhorn `nightly-b2` (`gitea-data`). Database: CloudNativePG + Barman Cloud plugin (section 16.4) | `…/longhorn`; `…/cnpg/gitea` | Nightly; continuous WAL, daily base |
@@ -4379,12 +4383,9 @@ To start all of it by hand, before a risky change: `,backup-now`
 **Known gaps.** The first two are about the restic job (2026-12-13), the third
 about the Feed (2026-12-23). None blocks the migration:
 
-1. **It does not run by itself.** `homelab` has no timer; `,backup-homelab`
-   runs only when you run it. The timer goes on `sirius` right after the
-   Immich cutover (section 3.2 step 2, timer from
-   [`immich-restore-drill.md`](./immich-restore-drill.md) section 12). Until
-   then, run `,backup-homelab` and `,verify-backup` by hand, and always
-   before a step that moves data (15.8 step 6, the Immich cutover, 16.4).
+1. **It does not run by itself.** Closed on 2026-12-25: three nightly jobs, each
+   with an alert ([`homelab-backup-restore.md`](./homelab-backup-restore.md)
+   section 2.5), replace `,backup-homelab`.
 2. **Nothing is ever deleted from the repository.** There is no
    `restic forget`: 87 snapshots on 2026-12-13, growing with every run. Once
    the timer runs on `sirius`, add a weekly prune to the job:

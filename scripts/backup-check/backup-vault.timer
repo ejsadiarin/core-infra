@@ -1,0 +1,9 @@
+[Unit]
+Description=Nightly vault backup at 03:40
+
+[Timer]
+OnCalendar=*-*-* 03:40:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target

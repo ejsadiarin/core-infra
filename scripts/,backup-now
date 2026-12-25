@@ -10,8 +10,7 @@
 #   databases    a CloudNativePG base backup of every Cluster
 #   volumes      Longhorn's nightly-b2, then nightly-system (in that order: a
 #                system backup points at the newest volume backups it finds)
-#   host files   ,backup-homelab and ,verify-backup on $RESTIC_ON (default
-#                homelab; sirius once the Immich library is there)
+#   host files   backup-photos and backup-vault on sirius, backup-gitea on homelab
 # etcd is only checked: k3s snapshots it every 6 hours by itself.
 #
 # A run counts towards what Longhorn keeps (14 volume, 7 system backups), so
@@ -20,7 +19,6 @@
 set -uo pipefail
 
 API=https://k3s.lab.ejsadiarin.com:6443
-RESTIC_ON=${RESTIC_ON:-homelab}
 export KUBECONFIG=${KUBECONFIG:-$HOME/.kube/homelab.yaml}
 here=$(cd "$(dirname "$(readlink -f "$0")")" && pwd)
 
@@ -99,10 +97,11 @@ if [ "$check" = 0 ]; then
   for p in "${pids[@]}"; do wait "$p" || failed=1; done
 
   if [ "$restic" = 1 ]; then
-    say "started: restic on $RESTIC_ON"
-    # -t: it may ask for a sudo password. An interactive shell, for its PATH.
-    if ssh -t "$RESTIC_ON" "zsh -ic ',backup-homelab && ,verify-backup'"; then pass "host files (restic on $RESTIC_ON)"
-    else bad "host files (restic on $RESTIC_ON)"; failed=1; fi
+    for j in sirius/backup-photos sirius/backup-vault homelab/backup-gitea; do
+      say "started: ${j#*/} on ${j%/*}"
+      if ssh "${j%/*}" "/usr/local/bin/${j#*/}" </dev/null; then pass "${j#*/} on ${j%/*}"
+      else bad "${j#*/} on ${j%/*}"; failed=1; fi
+    done
   fi
 fi
 

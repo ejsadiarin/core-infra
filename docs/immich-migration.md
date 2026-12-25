@@ -1070,5 +1070,4 @@ something after it, such as a checksum, and compare it.
 
 Still to do:
 
-1. `,backup-homelab` stays on `homelab` for Gitea and the vault, without Immich.
-2. After two weeks: section 10, "Decommission Compose".
+After two weeks: section 10, "Decommission Compose".

@@ -1,15 +1,23 @@
 #!/usr/bin/env bash
-# Install or update the backup jobs on sirius: sudo bash install, from this folder.
-# Safe to run again. Leaves the token in /etc/backup-check/env alone.
+# Install or update the backup jobs: sudo bash install, from this folder, on
+# sirius and on homelab. Each gets its own. Safe to run again. Leaves the token
+# in /etc/backup-check/env alone.
 set -euo pipefail; cd "$(dirname "$0")"
-[ "$(hostname)" = sirius ] && [ "$(id -u)" = 0 ] || { echo "STOP: run on sirius, with sudo"; exit 1; }
-[ -s /etc/backup-check/env ] || { echo "STOP: no /etc/backup-check/env: see homelab-backup-restore.md 2.3"; exit 1; }
+[ "$(id -u)" = 0 ] || { echo "STOP: run it with sudo"; exit 1; }
 E=/home/ejs/services/restic/restic-env
 [ -s $E ] || { echo "STOP: no $E: restore it from the off-site store first"; exit 1; }
 for c in restic jq curl; do command -v $c >/dev/null || { echo "STOP: $c is not installed"; exit 1; }; done
-install -m 755 backup-check backup-photos backup-alert /usr/local/bin/
-install -m 644 backup-check.service backup-check.timer backup-photos.service backup-photos.timer backup-alert@.service /etc/systemd/system/
-grep -q '^RESTIC_ENV=' /etc/backup-check/env || echo 'RESTIC_ENV=/home/ejs/services/restic/restic-env' >> /etc/backup-check/env
+case $(hostname) in
+  sirius)
+    [ -s /etc/backup-check/env ] || { echo "STOP: no /etc/backup-check/env: see homelab-backup-restore.md 2.3"; exit 1; }
+    grep -q '^RESTIC_ENV=' /etc/backup-check/env || echo "RESTIC_ENV=$E" >> /etc/backup-check/env
+    jobs=(backup-check backup-photos backup-vault) ;;
+  homelab) jobs=(backup-gitea) ;;
+  *) echo "STOP: run on sirius or homelab"; exit 1 ;;
+esac
+install -m 755 "${jobs[@]}" backup-alert /usr/local/bin/
+for j in "${jobs[@]}"; do install -m 644 "$j.service" "$j.timer" /etc/systemd/system/; done
+install -m 644 backup-alert@.service /etc/systemd/system/
 systemctl daemon-reload
-systemctl enable --now backup-check.timer backup-photos.timer
-echo "INSTALLED"; systemctl list-timers --no-pager 'backup-*'
+systemctl enable --now "${jobs[@]/%/.timer}"
+echo "INSTALLED on $(hostname)"; systemctl list-timers --no-pager 'backup-*'

@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+# Back up ~/vault from sirius to B2 with restic (encrypted there), then prove it.
+# Runs on sirius as ejs: every night from backup-vault.timer, or by hand
+# (--check only checks the newest snapshot).
+# The vault is private: this prints totals, never a file's name or content.
+set -uo pipefail; umask 077
+V=/home/ejs/vault
+ENV=${RESTIC_ENV:-/home/ejs/services/restic/restic-env}
+stop() { echo "STOP: $*"; exit 1; }
+
+[ "$(hostname)" = sirius ] || stop "run this on sirius: homelab's vault is only a copy"
+for c in restic jq; do command -v "$c" >/dev/null || stop "$c is not installed"; done
+[ -r "$ENV" ] || stop "no $ENV: restore it from the off-site store"
+set -a; . "$ENV"; set +a
+for v in RESTIC_REPOSITORY RESTIC_PASSWORD_FILE AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY; do
+  [ -n "${!v:-}" ] || stop "$v is not set in $ENV"
+done
+[ -s "$RESTIC_PASSWORD_FILE" ] || stop "the restic password file is missing or empty"
+[ -d "$V/.stfolder" ] || stop "the vault looks incomplete (no Syncthing marker): not backing it up"
+T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
+files() { find "$V" -path "$V/.stversions" -prune -o -type f ! -name '.syncthing.*.tmp' "$@"; }
+
+if [ "${1:-}" != --check ]; then
+  # Errors can name files, so only their number is shown
+  restic backup --quiet --retry-lock 15m --host sirius --tag vault \
+    --exclude "$V/.stversions" --exclude '.syncthing.*.tmp' "$V" >/dev/null 2>"$T/err"; rc=$?
+  # 3: a file changed or went away while it was read. The check below decides.
+  [ "$rc" = 0 ] || [ "$rc" = 3 ] || stop "restic backup failed ($rc), $(wc -l <"$T/err") error lines not shown"
+fi
+
+id=$(restic snapshots --no-lock --json --host sirius --tag vault --latest 1 2>/dev/null | jq -r 'last | .id // empty')
+[ -n "$id" ] || stop "no snapshot found"
+at=$(restic snapshots --no-lock --json "$id" 2>/dev/null | jq -r '.[0].time')
+echo "snapshot under test: ${id:0:8}, ${at:0:19}"
+
+restic ls --no-lock --json "$id" 2>/dev/null | jq -r 'select(.type == "file") | "\(.size) \(.path)"' | LC_ALL=C sort >"$T/snap"
+# Files that changed after the snapshot began belong to the next one
+files ! -newerct "$at" -printf '%s %p\n' | LC_ALL=C sort >"$T/disk"
+echo "files in the snapshot: $(wc -l <"$T/snap")"
+missing=$(LC_ALL=C comm -13 "$T/snap" "$T/disk" | wc -l)
+echo "files on disk that are not in the snapshot: $missing"
+
+ok=0; bad=0
+while IFS= read -r -d '' f; do
+  got=$(restic dump --no-lock "$id" "$f" </dev/null 2>/dev/null | sha256sum)
+  if [ "$got" = "$(sha256sum <"$f")" ]; then ok=$((ok + 1)); else bad=$((bad + 1)); fi
+done < <(files ! -newerct "$at" -print0 | shuf -z -n 20)
+echo "random files fetched back from B2: $ok intact, $bad wrong"
+if [ "$missing" = 0 ] && [ "$bad" = 0 ] && [ "$ok" -gt 0 ]; then echo "BACKUP OK: ${id:0:8}"; else echo "BACKUP NOT PROVEN: see above"; exit 1; fi

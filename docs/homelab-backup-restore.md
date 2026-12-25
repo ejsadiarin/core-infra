@@ -76,7 +76,8 @@ that can destroy data starts with a hostname guard. **Agents: read
 | Volume records | Longhorn's PVs, PVCs, volumes, recurring jobs | Longhorn system backup | `…/longhorn` | 03:15 | 7 | A day |
 | Feed attachments | Images and videos in coreban's Feed | **None yet**: R2 holds the only copy ([`coreban-attachments.md`](https://github.com/ejsadiarin/coregateway/blob/main/docs/deploy/coreban-attachments.md) section 10) | – | – | – | Everything in the bucket |
 | Immich library, on `sirius` | Every file | restic (`backup-photos`, 2.5) | The restic bucket | 03:00 | Until pruned | A day (the phone keeps new photos) |
-| `~/vault`, and Gitea's dumps on `homelab` | Host files | restic (`,backup-homelab`, on `homelab`) | The restic bucket | By hand | Until pruned | Since the last run |
+| Vault, on `sirius` | `~/vault` | restic (`backup-vault`, 2.5) | The restic bucket | 03:40 | Until pruned | A day; Syncthing's other copies hold less |
+| Gitea, and Compose settings, on `homelab` | Gitea's export; settings files | restic (`backup-gitea`, 2.5) | The restic bucket | 03:20 | Until pruned | A day |
 | Cluster state | Every Kubernetes object | k3s etcd snapshots | `…/etcd` | Every 6 h | 7 days | 6 hours; used by path B only |
 
 Not restored, because they rebuild themselves: Grafana's volume (backed
@@ -215,7 +216,7 @@ shows the server unreachable.
 | CloudNativePG | For `coredb`, Immich and `gitea-db`: no `Backup` in phase `completed` newer than 26 hours, or the cluster's `ContinuousArchiving` condition is not `True` |
 | Longhorn volumes | Any volume's newest backup is older than 26 hours (`kubectl -n longhorn-system get backups.longhorn.io`) |
 | Longhorn system | No `SystemBackup` in state `Ready` newer than 26 hours |
-| restic | The newest `photos` snapshot from `sirius` is older than 26 hours |
+| restic | The newest snapshot of any 2.5 job (`photos`, `vault`, `gitea`, `settings`) is older than 26 hours |
 | restic data | Sundays only: `restic check --read-data-subset=5%` fails |
 
 It lives in `core-infra/scripts/backup-check`: the script, its unit and
@@ -308,7 +309,7 @@ prints one pass/fail list. Run it on the laptop before anything risky:
 |---|---|
 | Databases | A CloudNativePG base backup of every `Cluster` |
 | Volumes | Longhorn's `nightly-b2`, a check that every volume has a new backup, then `nightly-system` |
-| Host files | `,backup-homelab` and `,verify-backup` over SSH, on `homelab`. Not the Immich library: run `backup-photos` on `sirius` for that |
+| Host files | The three jobs of 2.5 over SSH: photos and vault on `sirius`, Gitea on `homelab` |
 | etcd | Only its age: k3s snapshots it every 6 hours |
 
 Each run counts towards what Longhorn keeps (14 volume and 7 system backups),
@@ -316,35 +317,49 @@ so every extra run shortens that history by a night. It is not a restore
 script: that is section 7's `homelab-restore`, written after the first full
 drill.
 
-### 2.5 The photos, every night: `backup-photos`
+### 2.5 Files, every night: photos, vault, Gitea
 
-`backup-photos.timer` on `sirius` starts it at 03:00, an hour after Immich's own
-database dump, so the dump is in it. It backs the library up with restic, then
-proves the snapshot. Two things report a failure:
+Three restic jobs, each a script with a systemd timer on the machine that holds
+the files. They don't need the cluster, so they also run while it is down.
 
-- **At once:** `backup-photos.service` failing starts `backup-alert@`, which posts
-  to `homelab-backups`. It never sends the log, which can hold file names.
+| Time | Script | On | What | restic tag |
+|---|---|---|---|---|
+| 03:00 | `backup-photos` | `sirius` | The Immich library, with the database dump Immich made at 02:00 | `photos` |
+| 03:20 | `backup-gitea` | `homelab` | Gitea's own export as `gitea-dump.tar`; the settings of the services still on Compose, and Gitea's SSH host keys | `gitea`, `settings` |
+| 03:40 | `backup-vault` | `sirius` | `~/vault`, without Syncthing's old versions | `vault` |
+
+Each one then proves its snapshot: nothing on disk is missing from it, and
+random files (for Gitea, the whole export) come back from B2 intact. They print
+totals, never the name of a file in the vault. By hand: run the script by its name.
+
+A failure is reported twice:
+
+- **At once:** the failed service starts `backup-alert@`, which posts to
+  `homelab-backups` from `sirius` and to `backups` from `homelab`. It never sends
+  the log, which can hold file names.
 - **At 06:00:** the daily check (2.3) finds no fresh snapshot. This also catches
   a timer that never ran.
 
-Without the restic password or the B2 key it stops and says which one is
+Without the restic password or the B2 key they stop and say which one is
 missing; both come from the off-site store.
 
-Install or update everything in `scripts/backup-check` on `sirius` (safe to
-run again):
+Install or update, on both machines (safe to run again; each gets its own jobs):
 
 ```sh
-rsync -a --delete scripts/backup-check/ sirius:backup-install/   # on orion, from the repository
-sudo bash ~/backup-install/install                       # on sirius
+for h in sirius homelab; do rsync -a --delete scripts/backup-check/ $h:backup-install/; done   # on orion
+sudo bash ~/backup-install/install                       # on sirius, and on homelab
 ```
 
-**Verify**
+**Verify**, on the machine:
 
 ```sh
-sudo systemctl start backup-photos.service && journalctl -u backup-photos -n 3 -o cat   # BACKUP OK
-sudo systemctl start backup-check.service && journalctl -u backup-check -n 12 -o cat    # "restic, the photos: 0 h old"
-sudo systemctl start backup-alert@test.service           # the phone: "test failed on sirius"
+sudo systemctl start backup-vault.service; journalctl -u backup-vault -n 8 -o cat   # BACKUP OK; the same for each job
+sudo systemctl start backup-alert@test.service           # the phone: "test failed on <machine>"
+sudo systemctl start backup-check.service; journalctl -u backup-check -n 17 -o cat  # sirius: four "restic, …" lines, all fresh
 ```
+
+`,backup-homelab`, in the vault, did all of this by hand until 2026-12-25. Its old
+snapshots stay in the repository.
 
 ---
 
@@ -479,8 +494,9 @@ On `sirius` (real) or `drill`, in `tmux`, with the restic env from stage 0:
 
 ```sh
 [ "$(hostname)" = sirius ] || [ "$(hostname)" = drill ] || echo "STOP: wrong machine"
-SNAP=$(sudo -E restic snapshots --host sirius --latest 1 --json | jq -r '.[0].short_id')
-sudo -E restic restore "$SNAP" --target / --include /home/ejs/vault --verify
+snap() { sudo -E restic snapshots --host sirius --tag "$1" --latest 1 --json | jq -r 'last | .short_id'; }   # each job has its own snapshots
+sudo -E restic restore "$(snap vault)" --target / --verify
+SNAP=$(snap photos)
 sudo -E restic restore "$SNAP" --target / --include /home/ejs/services/immich --verify   # real, and full drills
 ```
 
@@ -494,8 +510,8 @@ sudo -E restic restore "$SNAP" --target / --verify \
   $(for d in library upload profile thumbs encoded-video backups; do echo --include "$L/$d/.immich"; done)
 ```
 
-Until the restic snapshot was taken on `sirius` (before the Immich move),
-use `--host homelab`.
+Snapshots from before 2026-12-25 have no tag and hold everything together:
+find them with `--host homelab`.
 
 The vault, by mode:
 
