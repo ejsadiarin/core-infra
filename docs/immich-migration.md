@@ -1046,6 +1046,10 @@ Differences from the plan above:
 - **No `sudo` on `homelab`.** Every file in the library is readable by `ejs`, so
   the sudoers file of 4.1 is not needed. The key was limited to `sirius`'s
   address (`from="…",restrict`) and removed after the move.
+- **`database.yaml` is in its recovery form** since the evening of the move, so a
+  rebuild restores from B2
+  ([`homelab-backup-restore.md`](./homelab-backup-restore.md) section 2.2).
+  Section 5.2 shows the first form, which made the empty database.
 - **Machine learning is off** in `release.yaml`, because it is off in Immich's
   own settings. Content search and face recognition need both turned on.
 - **Compose restarts by itself** (`restart: always`), even after
@@ -1067,7 +1071,4 @@ something after it, such as a checksum, and compare it.
 Still to do:
 
 1. `,backup-homelab` stays on `homelab` for Gitea and the vault, without Immich.
-2. `database.yaml` in its recovery form, so that a rebuild restores from B2
-   ([`homelab-backup-restore.md`](./homelab-backup-restore.md) section 2.2).
-   Today it would create an empty database.
-3. After two weeks: section 10, "Decommission Compose".
+2. After two weeks: section 10, "Decommission Compose".

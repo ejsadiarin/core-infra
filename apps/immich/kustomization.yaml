@@ -5,7 +5,7 @@ resources:
   - secrets.sops.yaml
   - library.yaml
   - database.yaml
-  # On an empty database Immich starts as a new install: after a loss, restore
-  # it first (docs/immich-k3s-backup-restore.md) with these two commented out.
+  # A new cluster recovers the database from B2 by itself, and Immich waits for
+  # it. The library must be back on sirius first: Immich refuses to start without.
   - release.yaml
   - route.yaml
