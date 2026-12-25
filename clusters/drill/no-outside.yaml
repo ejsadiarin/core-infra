@@ -1,0 +1,33 @@
+# The drill's apps hold production's real tokens, subscriptions and topics, and
+# the drill has internet. This keeps every app pod inside the cluster: no push or
+# ntfy message to a phone, no R2, no mail, no call to production.
+#
+# Cluster-wide, so it is there before the apps are. A deny wins over the allow
+# rules in apps/. It only denies: pods without a policy of their own keep the
+# rest. Not the database pods: they recover from B2 (clusters/drill/apps.yaml
+# takes away what would write there).
+apiVersion: cilium.io/v2
+kind: CiliumClusterwideNetworkPolicy
+metadata:
+  name: drill-no-outside
+spec:
+  endpointSelector:
+    matchExpressions:
+      - {key: k8s:io.kubernetes.pod.namespace, operator: In, values: [coregateway, immich, ntfy, gitea]}
+      - {key: k8s:cnpg.io/cluster, operator: DoesNotExist}
+  enableDefaultDeny: {egress: false, ingress: false}
+  egressDeny:
+    - toEntities: [world]
+---
+# The drill's own ntfy too: a phone could be listening to it.
+apiVersion: cilium.io/v2
+kind: CiliumClusterwideNetworkPolicy
+metadata:
+  name: drill-no-ntfy
+spec:
+  endpointSelector:
+    matchLabels: {k8s:io.kubernetes.pod.namespace: coregateway}
+  enableDefaultDeny: {egress: false, ingress: false}
+  egressDeny:
+    - toEndpoints:
+        - matchLabels: {k8s:io.kubernetes.pod.namespace: ntfy}

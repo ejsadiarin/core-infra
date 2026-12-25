@@ -1,6 +1,12 @@
 # Suspended straight after bootstrap (homelab-backup-restore.md section 4.6).
 # cloudflared is never created here: it would join production's tunnel and
 # serve real visitors.
+#
+# Production's backups are read, never written:
+#   databases   recover from B2; no WAL archive, no backups, no retention
+#   CronJobs    suspended
+# One node: one instance of coredb and of its pooler.
+# What the apps may reach is in no-outside.yaml.
 apiVersion: kustomize.toolkit.fluxcd.io/v1
 kind: Kustomization
 metadata:
@@ -38,3 +44,40 @@ spec:
         kind: Namespace
         metadata: {name: cloudflared}
         $patch: delete
+    # Without the plugin a database never archives. The recovery reads B2 through
+    # externalClusters, which stays.
+    - target: {kind: Cluster, group: postgresql.cnpg.io}
+      patch: |
+        apiVersion: postgresql.cnpg.io/v1
+        kind: Cluster
+        metadata: {name: all}
+        spec:
+          instances: 1
+          plugins: null
+    - target: {kind: ScheduledBackup}
+      patch: |
+        apiVersion: postgresql.cnpg.io/v1
+        kind: ScheduledBackup
+        metadata: {name: all}
+        $patch: delete
+    - target: {kind: ObjectStore}
+      patch: |
+        apiVersion: barmancloud.cnpg.io/v1
+        kind: ObjectStore
+        metadata: {name: all}
+        spec:
+          retentionPolicy: null
+    - target: {kind: Pooler}
+      patch: |
+        apiVersion: postgresql.cnpg.io/v1
+        kind: Pooler
+        metadata: {name: all}
+        spec:
+          instances: 1
+    - target: {kind: CronJob}
+      patch: |
+        apiVersion: batch/v1
+        kind: CronJob
+        metadata: {name: all}
+        spec:
+          suspend: true

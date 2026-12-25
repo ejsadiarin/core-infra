@@ -401,7 +401,7 @@ back an empty or partial database.
 | `tls-san` | As production | `<DRILL_TS_IP>` only. The `k3s.lab` record is not touched |
 | API address | `k3s.lab.ejsadiarin.com`, in Cilium's `k8sServiceHost` and in `~/.kube/homelab.yaml` | `<DRILL_TS_IP>` (`100.75.182.39` for the drill laptop), never `k3s.lab`: that name is production's `sirius`. Cilium gets `k8sServiceHost: <DRILL_TS_IP>`, by `--set` in the manual install and as a `HelmRelease` patch in `clusters/drill`. The kubeconfig goes to its own file, `~/.kube/drill.yaml` (section 4's copy, with `sed "s/127.0.0.1/<DRILL_TS_IP>/"`), and every drill command runs with `KUBECONFIG=~/.kube/drill.yaml`. Check before each `flux` or `kubectl` write: `kubectl config view --minify -o jsonpath='{.clusters[0].cluster.server}'` prints `https://<DRILL_TS_IP>:6443`. `kubectl get nodes` cannot tell the two apart: the drill's node is also named `sirius` |
 | Network card | Each node's wired card, matched by Cilium's `devices: ["!enp1s0", "en+", tailscale0]` ([`homelab-k3s.md`](./homelab-k3s.md) section 5.2) | The drill laptop is on Wi-Fi, `wlp2s0`, which `en+` does not match (its wired port is `enp1s0`, the name production's list excludes). So `<DRILL_NIC>` is `wlp2s0`: Cilium gets `devices: [wlp2s0, tailscale0]`, by `--set` in the manual install and as a `HelmRelease` patch in `clusters/drill`, and section 3.1's `<NIC>` (`accept_local`, the LAN guard) is `wlp2s0`. Check it with `ip -br -4 addr` before each drill |
-| CloudNativePG | Recovers from B2, archives to the next lineage (2.2) | Recovers from B2; `plugins` removed, so nothing is archived. `coredb` with `instances: 1` |
+| CloudNativePG | Recovers from B2, archives to the next lineage (2.2) | Recovers from B2; `plugins`, `ScheduledBackup`s and the retention removed, so nothing is archived or deleted. `coredb` and its pooler with `instances: 1` |
 | Longhorn | Restores, then backs up as usual | Restores; `RecurringJob`s deleted from Git and from the restored set (4.7). The same B2 store as production, read and written by the same key: never delete a `Backup`, `BackupVolume` or `SystemBackup` there (rule 3 above) |
 | restic | Restore, then the timer resumes | Restore only. Never `backup`, `forget` or `prune` |
 | Library | All of it | A sample (4.4), or all of it on the quarterly full drill |
@@ -409,7 +409,7 @@ back an empty or partial database.
 | Tailnet routes | Every node advertises `172.31.255.1/32` and `.2/32` ([`homelab-k3s.md`](./homelab-k3s.md) section 13.2), once it is `Ready` | **Never.** If the drill machine carries `tag:server`, its routes would be approved at once and tailnet devices could be sent to the drill. Its `*.lab` checks run from a pod with `--resolve <name>:443:172.31.255.1` |
 | Certificates | `letsencrypt-prod` | `letsencrypt-staging`, so drills never touch production's rate limits |
 | coreban attachments | The real R2 token | A read-only R2 token: the attachment cleaner cannot delete production files |
-| coreban reminders | Sent | Not sent: a `CiliumNetworkPolicy` in `clusters/drill` denies `coreban-api` egress outside the cluster, below. The restored `coredb` holds the Web Push keys, the devices' subscriptions and the ntfy topics, and the drill has internet: its dispatcher would send every missed reminder, late, to the owner's phone |
+| Anything the apps send out | Sent | Nothing leaves the cluster: `clusters/drill/no-outside.yaml`, below. The restored data holds the Web Push keys, the devices' subscriptions, the ntfy topics and the R2 token, and the drill has internet: it would send every missed reminder, late, to the owner's phone |
 | CronJobs | Run | Suspended (`corefinance-worker` and anything else with outside effects) |
 | Syncthing | Runs on `sirius` | Never installed |
 | Names in DNS and Tailscale | Updated (4.9) | Unchanged |
@@ -418,32 +418,19 @@ back an empty or partial database.
 with Flux `patches` that make these changes. It is
 written once, next to the real one, and every drill uses it unchanged.
 
-The reminder block is one extra manifest in `clusters/drill`, not a patch.
-Allowing only in-cluster egress denies everything outside (Web Push, R2),
-and an `egressDeny`, which wins over any allow, keeps the drill's own ntfy
-out too. Attachments then fail to load in the drill, which the drill
-accepts:
+The block on outgoing traffic is one extra manifest,
+[`clusters/drill/no-outside.yaml`](../clusters/drill/no-outside.yaml): two
+cluster-wide Cilium policies that deny every app pod the world outside the
+cluster, and CORE the drill's own ntfy. A deny wins over the allow rules in
+`apps/`. The database pods are left out, because they recover from B2.
+Attachments then fail to load in the drill, which the drill accepts.
 
-```yaml
-apiVersion: cilium.io/v2
-kind: CiliumNetworkPolicy
-metadata:
-  name: drill-coreban-no-outside
-  namespace: coregateway
-spec:
-  endpointSelector:
-    matchLabels: {app: coreban-api}
-  egress:
-    - toEntities: [cluster]          # coredb, its pooler, the gateway's JWKS, DNS
-  egressDeny:
-    - toEndpoints:                   # the drill's ntfy: it could still reach a phone
-        - matchLabels:
-            k8s:io.kubernetes.pod.namespace: ntfy
+Check it before resuming `apps` (4.8), and again once the pods run:
+
+```sh
+kubectl get ciliumclusterwidenetworkpolicies            # both VALID True
+kubectl -n immich exec deploy/immich-server -- bash -c 'timeout 5 bash -c "</dev/tcp/1.1.1.1/443" && echo OPEN || echo closed'   # closed
 ```
-
-Check it before the drill's `coreban-api` has run for a minute:
-`hubble observe -n coregateway --from-label app=coreban-api --verdict DROPPED`
-shows the push services' and ntfy's addresses being dropped.
 
 ### 4.2 Stage 0: preflight
 
