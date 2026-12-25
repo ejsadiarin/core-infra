@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+# Back up the Immich library from sirius to B2 with restic, then prove it.
+# Run on sirius as ejs. The database has its own backup (CloudNativePG).
+#
+#   backup-photos            back up, then check
+#   backup-photos --check    only check the newest snapshot
+#
+# The check: every file on disk is in the snapshot at the same size, and 40
+# random originals come back from B2 identical to the ones on disk.
+# Prints totals, never a file's name. Nothing is ever deleted from the repository.
+set -uo pipefail; umask 077
+L=/home/ejs/services/immich/library
+ENV=/home/ejs/services/restic/restic-env
+stop() { echo "STOP: $*"; exit 1; }
+
+[ "$(hostname)" = sirius ] || stop "run this on sirius"
+set -a; . "$ENV" || stop "no $ENV"; set +a
+[ "$(find "$L" -maxdepth 2 -name .immich | wc -l)" = 6 ] || stop "the library looks incomplete: not backing it up"
+[ "$(find "$L" -type f ! -readable | wc -l)" = 0 ] || stop "some photos are not readable by $(id -un)"
+T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
+
+if [ "${1:-}" != --check ]; then
+  echo "backing up: the first run reads every photo, but uploads only what B2 lacks"
+  restic backup --host sirius --tag photos "$L" || stop "restic backup failed"
+fi
+
+id=$(restic snapshots --json --host sirius --tag photos --latest 1 | jq -r 'last | .id // empty')
+[ -n "$id" ] || stop "no snapshot found"
+echo "snapshot under test: ${id:0:8}, $(restic snapshots --json "$id" | jq -r '.[0].time[0:19]')"
+restic check || stop "restic check found a problem"
+
+restic ls --json "$id" | jq -r 'select(.type == "file") | "\(.size) \(.path)"' | LC_ALL=C sort > "$T/snap"
+find "$L" -type f ! -name .immich -printf '%s %p\n' | LC_ALL=C sort > "$T/disk"
+echo "files in the snapshot: $(wc -l < "$T/snap")"
+missing=$(LC_ALL=C comm -13 "$T/snap" "$T/disk" | wc -l)
+echo "files on disk that are not in the snapshot: $missing"
+
+ok=0; bad=0
+while IFS= read -r -d '' f; do
+  got=$(restic dump "$id" "$f" </dev/null 2>/dev/null | sha256sum | cut -d' ' -f1)
+  if [ "$got" = "$(sha256sum <"$f" | cut -d' ' -f1)" ]; then ok=$((ok + 1)); else bad=$((bad + 1)); fi
+done < <(find "$L/library" "$L/upload" -type f ! -name .immich ! -name '*.xmp' -print0 | shuf -z -n 40)
+echo "random originals fetched back from B2: $ok intact, $bad wrong"
+if [ "$missing" = 0 ] && [ "$bad" = 0 ] && [ "$ok" -gt 0 ]; then echo "BACKUP OK: ${id:0:8}"; else echo "BACKUP NOT PROVEN: see above"; exit 1; fi

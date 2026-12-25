@@ -75,7 +75,8 @@ that can destroy data starts with a hostname guard. **Agents: read
 | Volumes | Every Longhorn volume (ntfy, gateway dumps, Gitea, Grafana, ML cache) | Longhorn backups | `…/longhorn` | 02:30 | 14 | A day |
 | Volume records | Longhorn's PVs, PVCs, volumes, recurring jobs | Longhorn system backup | `…/longhorn` | 03:15 | 7 | A day |
 | Feed attachments | Images and videos in coreban's Feed | **None yet**: R2 holds the only copy ([`coreban-attachments.md`](https://github.com/ejsadiarin/coregateway/blob/main/docs/deploy/coreban-attachments.md) section 10) | – | – | – | Everything in the bucket |
-| Host files on `sirius` | Immich library, `~/vault` | restic (`,backup-homelab`) | The restic bucket | 03:00 | Until pruned | A day (the phone keeps new photos) |
+| Immich library, on `sirius` | Every file | restic (`scripts/backup-photos`) | The restic bucket | By hand; 03:00 once it has a timer | Until pruned | Since the last run |
+| `~/vault`, and Gitea's dumps on `homelab` | Host files | restic (`,backup-homelab`, on `homelab`) | The restic bucket | By hand | Until pruned | Since the last run |
 | Cluster state | Every Kubernetes object | k3s etcd snapshots | `…/etcd` | Every 6 h | 7 days | 6 hours; used by path B only |
 
 Not restored, because they rebuild themselves: Grafana's volume (backed
@@ -307,7 +308,7 @@ prints one pass/fail list. Run it on the laptop before anything risky:
 |---|---|
 | Databases | A CloudNativePG base backup of every `Cluster` |
 | Volumes | Longhorn's `nightly-b2`, a check that every volume has a new backup, then `nightly-system` |
-| Host files | `,backup-homelab` and `,verify-backup` over SSH, on `homelab`. Once the Immich library is on `sirius`, change the script's default `RESTIC_ON` |
+| Host files | `,backup-homelab` and `,verify-backup` over SSH, on `homelab`. Not the Immich library: run `~/backup-photos` on `sirius` for that |
 | etcd | Only its age: k3s snapshots it every 6 hours |
 
 Each run counts towards what Longhorn keeps (14 volume and 7 system backups),

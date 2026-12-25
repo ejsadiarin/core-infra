@@ -11,6 +11,10 @@ Node names are host names: `ssh homelab` and `ssh sirius` below mean a shell
 on that machine. Why Immich goes to `sirius`: the main guide, section 1
 ("Where things run").
 
+**Done on 2026-12-25:** Immich runs on the cluster. The sections below are the
+plan as written; ["What was done"](#11-what-was-done) has where the move
+differed and what it taught.
+
 Prerequisites:
 
 1. The restore drill in [`immich-restore-drill.md`](./immich-restore-drill.md)
@@ -35,6 +39,7 @@ Once Immich runs in the cluster, backups and every kind of restore are in
 - [8. Verify](#8-verify)
 - [9. Rollback](#9-rollback)
 - [10. After the move](#10-after-the-move)
+- [11. What was done](#11-what-was-done)
 
 ---
 
@@ -1018,3 +1023,52 @@ Immich's documentation notes a resolver problem on clusters whose nodes have a
 `search` domain in `/etc/resolv.conf`. If the server cannot resolve the
 database or machine-learning names, remove the `search` line on the nodes or
 set `dnsConfig.options: [{name: ndots, value: "1"}]` on the pods.
+
+---
+
+## 11. What was done
+
+On 2026-12-25, from `v3.4.3` on Compose straight to `v4.0.1` on the cluster,
+skipping v4 on Compose (3.8). The whole path was tested first, so the old
+install could stay exactly as it was, as the way back.
+
+| Step | Result |
+|---|---|
+| Rehearsal on `orion`, on copies | Postgres 14 into 19, then v4.0.1: no column lost, no original changed |
+| The same on the `drill` laptop: plain k3s, CloudNativePG, the chart, the full library | Passed. The test server had no way out (a `NetworkPolicy`), so it could not mail, sync or upload anything |
+| Copy to `sirius` (4.1), Compose still running | 34 minutes for 213 GiB; every original matched its stored SHA-1 |
+| `apps/immich` without `release.yaml` and `route.yaml` | An empty database, backed up to B2, with no downtime |
+| Stop Compose, dump, final copy, load (6) | Loaded in under a minute; 12 totals equal before and after |
+| `release.yaml` and `route.yaml` | v4.0.1 up; it rewrote the paths to `/data` by itself |
+
+Differences from the plan above:
+
+- **No `sudo` on `homelab`.** Every file in the library is readable by `ejs`, so
+  the sudoers file of 4.1 is not needed. The key was limited to `sirius`'s
+  address (`from="…",restrict`) and removed after the move.
+- **Machine learning is off** in `release.yaml`, because it is off in Immich's
+  own settings. Content search and face recognition need both turned on.
+- **Compose restarts by itself** (`restart: always`), even after
+  `docker compose stop`, when Docker or the machine restarts. So:
+  `docker update --restart=no immich_server immich_machine_learning immich_postgres immich_redis`.
+  To go back for good, `docker compose up -d --force-recreate` restores it.
+
+**"Extract Metadata" on "All" can move files.** A photo with no date inside
+gets the oldest date Immich knows, usually the file's own, and the storage
+template then moves it to that year's folder. v3 and v4 do the same, and an
+upgrade never starts it. It was run on purpose here after a fresh backup, to
+undo a bulk upload that had put thousands of photos on one day. Copies must
+keep file times (`rsync -a`), or those dates are lost.
+
+**Piping into `kubectl exec`:** a lone `cat > file` whose input arrives late, as
+through `ssh`, wrote 0 bytes and still returned 0. Let the same command print
+something after it, such as a checksum, and compare it.
+
+Still to do:
+
+1. A nightly timer for `scripts/backup-photos` on `sirius`, and restic in the
+   daily check. `,backup-homelab` stays on `homelab` for Gitea, without Immich.
+2. `database.yaml` in its recovery form, so that a rebuild restores from B2
+   ([`homelab-backup-restore.md`](./homelab-backup-restore.md) section 2.2).
+   Today it would create an empty database.
+3. After two weeks: section 10, "Decommission Compose".

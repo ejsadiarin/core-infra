@@ -10,8 +10,8 @@ The homelab: a k3s cluster run by Flux from this repository, and the Docker Comp
 | `infrastructure/` | Platform: Cilium, CoreDNS, cert-manager, Longhorn, CloudNativePG, Gateways |
 | `apps/` | What runs on the cluster. `apps/coregateway` is CORE |
 | `docs/` | The guides (start at `README.md`). `docs/templates` holds manifests not applied yet; `docs/archive`, what is no longer used |
-| `scripts/` | `,core-status` (CORE at a glance), `,backup-now` (every backup, by hand), `backup-check` (daily, on `sirius`), `check-docs` (every link in the docs: run it after editing them) |
-| Top-level folders (`immich/`, `gitea/`, `ntfy/`, …) | Compose services. The live copy is `~/services` on `homelab`: don't pull, clean or edit it without asking |
+| `scripts/` | `,core-status` (CORE at a glance), `,backup-now` (every backup, by hand), `backup-check` (daily, on `sirius`), `backup-photos` (the Immich library, on `sirius`, by hand until it has a timer), `check-docs` (every link in the docs: run it after editing them) |
+| Top-level folders (`immich/`, `gitea/`, `ntfy/`, …) | Compose services (Immich and ntfy run on the cluster now: never start their old containers). The live copy is `~/services` on `homelab`: don't pull, clean or edit it without asking |
 
 Checkouts: `orion` (admin access, the secrets key) and `homelab` (`~/personal/core-infra`; its cluster access is `core-dev`, read-only, for deploying CORE). Work on the platform from `orion`.
 

@@ -49,8 +49,8 @@ takes both. Everything below exists because of that sentence.
 
 | What | How | Where | When | Keeps |
 |---|---|---|---|---|
-| Library directory, all of it | restic on `sirius` (`,backup-homelab`) | The restic B2 bucket | 03:00 by timer | Everything, until you prune |
-| Database, continuous | CloudNativePG + Barman Cloud plugin: base backup plus every WAL segment | `<B2_CLUSTER_BUCKET>/cnpg/immich` | Base at 03:00, WAL within minutes | 30 days, any second in that window |
+| Library directory, all of it | restic on `sirius` (`scripts/backup-photos`) | The restic B2 bucket | **By hand** until its timer exists | Everything, until you prune |
+| Database, continuous | CloudNativePG + Barman Cloud plugin: base backup plus every WAL segment | `<B2_CLUSTER_BUCKET>/cnpg/immich` | Base at 03:45, WAL within minutes | 30 days, any second in that window |
 | Database, portable dump | Immich's own job | `library/backups/`, then B2 through restic | 02:00 | Last 14 |
 | Manifests and encrypted secrets | Git | GitHub | Every push | Full history |
 
@@ -58,9 +58,11 @@ Three independent copies of the database, two tools, two buckets. The dump at
 02:00 is the one that still works with no cluster at all: it is a plain SQL
 file that any Postgres 19 with VectorChord can load.
 
-The restic timer is described in
-[`immich-restore-drill.md`](./immich-restore-drill.md) section 12. Without it
-the library is backed up only when you remember to run the script.
+The library's backup runs on `sirius`, as `ejs`: `~/backup-photos`, a copy of
+[`scripts/backup-photos`](../scripts/backup-photos). It then checks itself:
+every file on disk is in the snapshot, and 40 random originals come back from
+B2 identical. `~/backup-photos --check` only checks. It has no timer yet, so
+the library is backed up only when you run it.
 
 What is **not** backed up, on purpose: the raw Postgres volume under
 `/opt/local-path-provisioner` (copying live database files gives a corrupt
