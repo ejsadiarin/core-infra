@@ -133,8 +133,10 @@ if ! done_ 2 && [ $FILES_THERE = no ]; then
   if [ "$MODE" = drill ] && [ "$LIBRARY" = all ] && ! on 'test -e /dev/mapper/bigdisk'; then ask DISK_PASS "passphrase of drill's 1 TB disk"; fi
   if ! on 'systemctl is-active -q homelab-restore-files'; then
     if [ "$WANT_VAULT" = yes ]; then confirm yes "The vault, the journal included, will be restored onto drill. Only totals are shown."; fi
-    ask RESTIC_REPOSITORY "Restic repository (s3:...)"; ask RESTIC_PASSWORD "Restic password"
-    ask AWS_ACCESS_KEY_ID "Restic's access key ID";     ask AWS_SECRET_ACCESS_KEY "Restic's secret access key"
+    ask RESTIC_REPOSITORY "Restic repository (s3:...)"
+    ask AWS_ACCESS_KEY_ID "Restic's access key ID"
+    ask AWS_SECRET_ACCESS_KEY "Restic's secret access key"
+    ask RESTIC_PASSWORD "Restic password"
     url=${RESTIC_REPOSITORY#s3:}; url=https://${url#https://}
     region=$(grep -oP 's3\.\K[^.]+(?=\.backblazeb2)' <<<"$url") || stop "the restic repository is not s3:s3.<region>.backblazeb2.com/<bucket>"
     code=$(printf 'user = "%s:%s"\n' "$AWS_ACCESS_KEY_ID" "$AWS_SECRET_ACCESS_KEY" |
