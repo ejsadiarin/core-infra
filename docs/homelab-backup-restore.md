@@ -560,8 +560,9 @@ The vault, by mode:
 
 [`homelab-k3s.md`](./homelab-k3s.md) sections 4, 5 and 6, with the mode's
 `config.yaml` (4.1). Real mode joins `homelab` as an agent; a drill has one
-node. In real mode, store the new server token in the off-site store as
-soon as section 4 prints it.
+node. In real mode, first point the `k3s.lab` `A` record at the new
+`<SIRIUS_TS_IP>`: Cilium reaches the API by that name. Store the new server
+token in the off-site store as soon as section 4 prints it.
 
 **Verify:** the Verify blocks of sections 4, 5 and 6 (a drill skips the second
 CoreDNS replica and section 6).
@@ -676,7 +677,7 @@ form (2.2). Immich binds its static volume to the library restored in stage
 
 | What | Change |
 |---|---|
-| `k3s.lab` | `A` record to the new `<SIRIUS_TS_IP>` |
+| `k3s.lab` | Done **before stage 3** (4.5), because Cilium needs the name to start |
 | `*.lab` | Nothing in DNS: the address is fixed in Git. On each node, once it is `Ready`, [`homelab-k3s.md`](./homelab-k3s.md) section 13.2's `tailscale set --advertise-routes` |
 | Section 3.1's LAN rule | If a node's LAN address changed, update the `cluster` set in `/etc/k3s-lan-guard.nft` on every node |
 | `*.ejsadiarin.com` | Nothing: `cloudflared` reconnects to the same tunnel with the credentials in Git |
@@ -705,53 +706,28 @@ Run the whole pass bar (section 3).
    has other systems on its disk, so it is not wiped: remove k3s and what
    the drill restored instead, and keep the machine for the next drill:
 
-   k3s's uninstaller quits early, printing `Additional k3s services
-   installed, skipping uninstall of k3s` and exiting `0`, when any other
-   `/etc/systemd/system/k3s*.service` exists. Section 3.1's
-   `k3s-lan-guard.service` is one, so move it aside first and put it back
-   afterwards (the next drill reuses it). Keep the uninstaller's output on
-   screen, and check by the paths, not by its exit code:
-
-   **If the 1 TB disk was used (4.4), stop k3s and unmount it first.** The
-   `rm -rf` below would otherwise delete through the bind mounts, and the pods
-   keep the disk busy until k3s is stopped:
-
    ```sh
-   [ "$(hostname)" = drill ] || echo "STOP: this is not drill"
-   sudo /usr/local/bin/k3s-killall.sh
-   sudo umount /home/ejs/services/immich /home/ejs/vault
-   sudo umount /mnt/bigdisk && sudo cryptsetup close bigdisk
-   findmnt | grep -c bigdisk; ls /dev/mapper      # 0, and only "control": go on only then
+   scripts/restore/homelab-restore --mode drill --teardown      # on the laptop; asks first
    ```
 
-   The restored photos and journal stay on the encrypted disk, in
-   `restore-drill`, until the owner deletes them.
+   It works in an order that matters
+   ([`remote/teardown.sh`](../scripts/restore/remote/teardown.sh)):
 
-   ```sh
-   [ "$(hostname)" = drill ] || echo "STOP: this is not drill"
-   sudo systemctl disable --now k3s-lan-guard
-   sudo mv /etc/systemd/system/k3s-lan-guard.service /root/
-   sudo /usr/local/bin/k3s-uninstall.sh 2>&1 | tail -5   # no "skipping uninstall" line
-   sudo mv /root/k3s-lan-guard.service /etc/systemd/system/
-   sudo systemctl daemon-reload && sudo systemctl enable k3s-lan-guard
-   sudo rm -rf /var/lib/longhorn               # the restored volumes' replicas
-   sudo rm -f /etc/cni/net.d/05-cilium.conflist /opt/cni/bin/cilium-cni   # Cilium's CNI files
-   sudo rm -rf /home/ejs/vault /home/ejs/services   # a full drill's restore, if any: the journal is in it
-   for d in /etc/rancher/k3s /var/lib/rancher/k3s /var/lib/kubelet /usr/local/bin/k3s \
-            /var/lib/longhorn /home/ejs/vault /home/ejs/services; do
-     [ -e "$d" ] && echo "STILL THERE: $d" || echo "gone: $d"
-   done                                        # seven "gone" lines
-   sudo reboot                                 # clears Cilium's interfaces and firewall rules
-   ```
+   1. Stop k3s, then detach **every** mount of the 1 TB disk, the pods' too.
+      `k3s-killall.sh` runs `umount && rm -rf` on pod folders, and the library
+      is mounted inside one. If a mount is left, it stops before deleting.
+   2. End the containers and lock the disk. The restored photos and vault stay
+      on it, in `restore-drill`, until the owner deletes them.
+   3. Move `k3s-lan-guard.service` aside, uninstall k3s, put it back: the
+      uninstaller quits early, with exit code `0`, when another `k3s*.service`
+      exists.
+   4. Delete `/var/lib/longhorn`, Cilium's CNI files, and the restored folders on
+      the system disk. It fails if anything is still there.
 
-   The uninstaller removes `/var/lib/rancher/k3s` and `/etc/rancher/k3s`,
-   not their parent folders, which may stay. If it skipped anyway, finish by
-   hand as on 2026-12-23: `sudo /usr/local/bin/k3s-killall.sh`, then
-   `rm -rf` the four k3s paths above and `/usr/local/bin/k3s-killall.sh`,
-   `/etc/systemd/system/k3s.service.env`, and the `kubectl` and `crictl`
-   links in `/usr/local/bin`.
+   Reboot the laptop afterwards: that clears Cilium's interfaces and firewall
+   rules.
 
-   Then remove `~/.kube/drill.yaml` on the laptop, the deploy key bootstrap
+   Then remove the deploy key bootstrap
    added to `core-infra` (GitHub → Settings → Deploy keys), the GitHub
    token, and the `drill` device in Tailscale.
 
@@ -878,31 +854,43 @@ section 6.4.
 
 ## 7. Automation
 
-Section 4 is written as stages so that one command can run it. The script,
-`core-infra/scripts/restore/homelab-restore`:
+Section 4 as one command, run from the laptop, from
+[`scripts/restore`](../scripts/restore):
 
 ```sh
-homelab-restore --mode real|drill [--from <stage>] [--to <stage>]
+scripts/restore/homelab-restore --mode drill      # on the laptop "drill"
+scripts/restore/homelab-restore --mode real       # on a new, empty sirius
+scripts/restore/homelab-restore --mode drill --teardown
 ```
 
-| Rule | Why |
+It asks for the secrets at the start: the target's sudo password, restic's four
+values, the cluster age key, a new GitHub token and, for a full drill, the
+passphrase of the 1 TB disk. The age key opens every other secret in Git. Then it
+runs alone, and stops at the first stage that does not verify. Run the same
+command again to continue from there.
+
+| Script | What it does |
 |---|---|
-| One function per stage (0–8), each ending in that stage's **Verify** | A stage that does not verify stops the run |
-| Writes `~/restore-state`; `--from` defaults to the first unfinished stage | A failed run resumes instead of starting over |
-| Refuses to run if the host name does not fit the mode | The guard, enforced |
-| Reads secrets from the off-site store's CLI or from environment variables, never from files in the repo | Nothing secret on disk that a drill could leave behind |
-| Drill mode exits non-zero if any pass bar line fails, and prints the run log entry | A scheduled drill can alert on its own result |
-| Real mode pauses before stage 7 (names) and asks | The one step a person must see |
+| `homelab-restore` | Stages 0 to 8 of section 4. The files download in the background while the cluster is built |
+| `homelab-verify --mode drill\|real` | The pass bar (section 3). Also runs on its own against production, where it only reads; `--no-photos` leaves out the slow check |
+| `drill-browser` | A separate browser window that shows the drill's apps |
+| `remote/` | What runs as root on the target |
 
-Stages 0–2 run on the target machines over SSH; stages 3–8 run from the
-laptop with `kubectl` and `flux`. The pass bar (section 3) is a second
-script, `homelab-verify`, that stage 8 calls and that also runs on its own
-against production.
+| Rule | How |
+|---|---|
+| A drill cannot reach production | It checks the host name, the API address and `clusters/drill` before it changes anything |
+| Real mode cannot run over a living cluster | It stops when `k3s.lab` answers, when k3s is on `sirius`, or when the library there is not empty |
+| No secret on a disk or in a command line | They go through `ssh`'s input; restic's stay in memory (`/run`) and are removed when its job starts |
+| Versions are not repeated | They are read from the build guide and from the `HelmRelease`s |
+| The journal stays private | Only totals are shown and stored |
 
-**Write it after the first manual drill, not before.** The first drill,
-done by hand from this document, finds what the document gets wrong; the
-script then encodes the corrected steps. Each later drill runs the script,
-and a monthly timer can start one (section 8).
+Progress, times and logs: `~/.local/state/homelab-restore/<mode>` on the laptop.
+
+**Real mode has never run.** It shares the code of drill mode for stages 1 to 6;
+its own parts (the checks above, the etcd settings, the tailnet routes) are
+untested. By hand in real mode, and the script says when: the `k3s.lab` record,
+the next database lineage (2.2), Syncthing, `homelab`'s join and the nightly
+backup jobs. Not covered: Gitea and what still runs on Compose.
 
 ---
 
@@ -930,7 +918,7 @@ of work steps 4 and 8).
 |---|---|---|
 | `SystemRestore` stuck or a volume missing | A volume with the same name already existed, or one was attached | 4.6's check: delete the early claim and volume, then restore again |
 | A restored volume holds older data than its newest backup | The system backup was made before that backup: the restore uses the backups that were newest then (4.7) | Delete the restored claim, PV and Longhorn volume (never a `Backup`), then restore a newer system backup, or that one volume from its backup in the UI |
-| `k3s-uninstall.sh` exits `0` but k3s's files stay | Another `k3s*.service` exists (the LAN guard), so it printed "skipping uninstall" and quit | 4.10: move the guard unit aside first, or finish by hand as 4.10 says |
+| `k3s-uninstall.sh` exits `0` but k3s's files stay | Another `k3s*.service` exists (the LAN guard), so it printed "skipping uninstall" and quit | 4.10's script moves it aside. By hand: `mv` the unit to `/root`, run the uninstaller again, put the unit back |
 | A drill's Cilium cannot reach the API, or pods have no internet | Cilium was given `k3s.lab` or production's `devices` | 4.1, "API address" and "Network card": `clusters/drill` sets both; the manual install needs the same two `--set`s |
 | `apps` starts before stage 5: ntfy waits for `user.db`, `/backups` is empty | The pause was lost (4.6), so the apps made new volumes | `flux suspend kustomization apps`; check that both volumes are empty and have no `spec.fromBackup`; scale `ntfy` and `coregateway-api` to 0; delete the two claims, PVs and Longhorn volumes (never a `Backup`); run 4.7. The databases can stay: they recover from B2 by themselves |
 | A drill's Settings → Vault says the worker isn't running | R2 is blocked in a drill, and the worker waits for each attachment (coregateway#249) | Nothing: check that its pod is `Running` |

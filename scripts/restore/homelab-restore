@@ -1,0 +1,406 @@
+#!/usr/bin/env bash
+# Rebuilds the homelab from Git and the backups: docs/homelab-backup-restore.md section 4, path A.
+#
+#   homelab-restore --mode drill                     on the laptop "drill"; production is never touched
+#   homelab-restore --mode real                      on a new, empty "sirius"
+#   homelab-restore --mode drill --teardown          removes the drill cluster; asks first
+#
+#   --library all|sample   the whole photo library (default), or one year of it with --year 2020
+#   --skip-connectivity    leave out Cilium's own test (about 13 minutes)
+#   --from <stage>         start again from a stage; without it, a second run continues where the first stopped
+#
+# Run it from the laptop. It asks for the secrets at the start, keeps none on disk, and stops at the first
+# stage that does not verify. Stages: 0 checks, 1 host, 2 files (in the background), 3 cluster, 4 Flux,
+# 5 volumes, 6 databases and apps, 7 names (real), 8 verify.
+. "$(dirname "$(readlink -f "$0")")/lib.sh"
+trap 'echo "FAILED at line $LINENO: $BASH_COMMAND" >&2' ERR
+
+m=; LIBRARY=all; YEAR=2020; CONNECTIVITY=yes; FROM=; TEARDOWN=
+while [ $# -gt 0 ]; do case $1 in
+  --mode) m=${2:-}; shift 2 ;;            --library) LIBRARY=${2:-}; shift 2 ;;
+  --year) YEAR=${2:-}; shift 2 ;;         --from) FROM=${2:-}; shift 2 ;;
+  --skip-connectivity) CONNECTIVITY=no; shift ;;  --teardown) TEARDOWN=yes; shift ;;
+  *) sed -n '2,15p' "$0" | sed 's/^# \?//'; exit 2 ;; esac; done
+set_mode "$m"
+[[ $LIBRARY = all || $LIBRARY = sample ]] || stop "--library all or sample"
+[[ $YEAR =~ ^20[0-9][0-9]$ ]] || stop "--year is a year"
+[[ -z $FROM || $FROM =~ ^[0-8]$ ]] || stop "--from is a stage, 0 to 8"
+(: < /dev/tty) 2>/dev/null || stop "run it in a terminal"
+exec > >(tee -a "$STATE/log") 2>&1
+
+SECRETS=(SUDO_PASS DISK_PASS AGE_KEY GITHUB_TOKEN RESTIC_REPOSITORY RESTIC_PASSWORD AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY)
+for v in "${SECRETS[@]}"; do declare "$v=${!v:-}"; export -n "${v?}"; done     # may come from the environment; not passed on
+BG=(); trap 'for p in "${BG[@]}"; do kill "$p" 2>/dev/null || true; done' EXIT
+
+ask() {      # variable, question. Hidden
+  [ -z "${!1}" ] || return 0
+  local x; printf '%s: ' "$2" > /dev/tty; IFS= read -rs x < /dev/tty; echo > /dev/tty
+  [ -n "$x" ] || stop "nothing was typed for: $2"
+  printf -v "$1" '%s' "$x"
+}
+confirm() {  # the word to type, the question
+  local x; printf '\n%s\nType "%s" to go on: ' "$2" "$1" > /dev/tty; read -r x < /dev/tty
+  [ "$x" = "$1" ] || stop "not confirmed; nothing more was done"
+}
+done_() { grep -qx "stage-$1" "$STATE/state" 2>/dev/null; }
+finish() { echo "stage-$1" >> "$STATE/state"; echo "$1 $(($(date +%s) - T0))" >> "$STATE/times"; say "stage $1 done"; }
+stage() { T0=$(date +%s); printf '\n=== Stage %s: %s ===\n' "$1" "$2"; }
+
+# Runs a script from remote/ as root on the target, with the named variables. Password, variables and script
+# go through ssh's stdin: none is an argument another user could see, and none reaches the target's disk.
+as_root() {
+  local f=$HERE/remote/$1 v; shift
+  { [ "$NOPASS" = yes ] || printf '%s\n' "$SUDO_PASS"
+    for v; do printf '%s=%q\n' "$v" "${!v}"; done; cat "$f"; } |
+    on "sudo -k -S -p '' bash -c 'src=\$(cat); exec </dev/null; eval \"\$src\"'"
+}
+root_line() { { [ "$NOPASS" = yes ] || printf '%s\n' "$SUDO_PASS"; } | on "sudo -k -S -p '' $1"; }
+sudo_ready() {
+  NOPASS=no; if on 'sudo -k -n true' 2>/dev/null; then NOPASS=yes; return; fi
+  ask SUDO_PASS "sudo password on $TARGET"
+  root_line true 2>/dev/null || stop "$TARGET refused that sudo password"
+  say "sudo password accepted"
+}
+
+if [ -n "$TEARDOWN" ]; then
+  [ "$MODE" = drill ] || stop "--teardown is for the drill only"
+  [ "$(on hostname)" = drill ] || stop "that machine is not drill"
+  confirm wipe "This removes k3s and the restored volumes from the laptop \"drill\".
+The 1 TB disk is unmounted and locked first; the restored photos and vault stay on it, in restore-drill/."
+  sudo_ready; as_root teardown.sh
+  rm -f "$HOME/.kube/drill.yaml"
+  for f in state times files recovery sample started; do rm -f "${STATE:?}/$f"; done
+  say "drill cluster removed. By hand: reboot drill, and on GitHub delete the token and core-infra's deploy key for ./clusters/drill"
+  exit 0
+fi
+
+if [ -n "$FROM" ] && [ -e "$STATE/state" ]; then
+  for s in $(seq "$FROM" 8); do sed -i "/^stage-$s\$/d" "$STATE/state"; done
+fi
+[ -s "$STATE/started" ] || date +%s > "$STATE/started"
+if done_ 8; then say "this restore is finished. To start over: --teardown (drill), or --from 0"; exit 0; fi
+
+# --- 0. Checks -------------------------------------------------------------------------------------------
+stage 0 "checks and secrets"
+for c in kubectl helm flux cilium sops age-keygen jq dig curl git ssh; do command -v "$c" >/dev/null || stop "$c is not installed here"; done
+cd "$REPO"
+retry git fetch -q origin
+[ "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)" ] || stop "this checkout is not origin/main: git pull first"
+git diff --quiet HEAD -- infrastructure clusters apps scripts/restore || stop "this checkout has uncommitted changes"
+version() { local v; v=$(grep -m1 -oP "$1" "$2") || stop "no version found in $2"; echo "$v"; }
+K3S_VERSION=$(version "INSTALL_K3S_VERSION='\Kv[^']+" docs/homelab-k3s.md)
+GWAPI=$(version '^GWAPI=\Kv\S+' docs/homelab-k3s.md)
+CILIUM=$(version 'version: \K[0-9][0-9.]+' infrastructure/controllers/cilium/release.yaml)
+COREDNS=$(version 'version: \K[0-9][0-9.]+' infrastructure/controllers/coredns/release.yaml)
+say "k3s $K3S_VERSION, Cilium $CILIUM, CoreDNS $COREDNS, Gateway API $GWAPI"
+
+[ "$(on hostname)" = "$TARGET" ] || stop "ssh $TARGET reaches a machine with another name"
+TS_IP=$(on tailscale ip -4) || stop "Tailscale is not up on $TARGET"
+read -r NIC LAN_IP <<<"$(on "ip -j -4 route get 1.1.1.1" | jq -r '.[0] | "\(.dev) \(.prefsrc)"')"
+say "$TARGET: $LAN_IP on $NIC, tailnet $TS_IP"
+NODE_IPS=$LAN_IP
+if [ "$MODE" = drill ]; then
+  for want in "k8sServiceHost: $TS_IP " "devices: \[$NIC, tailscale0\]"; do
+    grep -q "$want" clusters/drill/infrastructure.yaml || stop "clusters/drill/infrastructure.yaml does not say \"$want\": correct it and push first"
+  done
+  [ "$(on "tailscale debug prefs" | jq -c '.AdvertiseRoutes // []')" = '[]' ] || stop "drill advertises tailnet routes: sudo tailscale set --advertise-routes="
+else
+  if ! done_ 3; then
+    if timeout 10 bash -c '</dev/tcp/k3s.lab.ejsadiarin.com/6443' 2>/dev/null; then stop "production answers on k3s.lab: this is not a disaster. For a test use --mode drill"; fi
+    if on 'test -e /usr/local/bin/k3s -o -d /var/lib/rancher/k3s'; then stop "k3s is already on sirius: real mode is for a new machine"; fi
+    if ! done_ 1 && on "test -d $LIB_DIR && [ -n \"\$(ls -A $LIB_DIR)\" ]"; then stop "$LIB_DIR on sirius is not empty"; fi
+    confirm rebuild "REAL MODE: this makes the machine \"sirius\" ($LAN_IP) the new production cluster."
+  fi
+  [ "$(dig +short k3s.lab.ejsadiarin.com @1.1.1.1)" = "$TS_IP" ] || stop "in Cloudflare, point the A record k3s.lab at $TS_IP (DNS only), then run this again: Cilium needs the name"
+  H=${HOMELAB_IP:-$("${SSH[@]}" homelab 'ip -j -4 route get 1.1.1.1' 2>/dev/null | jq -r '.[0].prefsrc' || true)}
+  if [ -n "$H" ]; then NODE_IPS=$NODE_IPS,$H; else say "homelab does not answer: add its address to /etc/k3s-lan-guard.nft on sirius before it joins"; fi
+  for f in apps/coregateway/coredb.yaml apps/immich/database.yaml; do     # guide 2.2: write to a new lineage
+    read -r from to <<<"$(grep -oP 'serverName: \K\S+' "$f" | paste -sd' ')"
+    [ "$from" != "$to" ] || done_ 6 || stop "$f still archives into the lineage it recovers from ($from). Change the last serverName, under plugins, to the next one (such as ${from%-g[0-9]*}-g2), push, and run this again: guide 2.2"
+  done
+fi
+
+sudo_ready
+if [ "$MODE" = drill ]; then WANT_VAULT=yes; else WANT_VAULT=no; fi
+if ! done_ 2; then
+  if [ "$MODE" = drill ] && [ "$LIBRARY" = all ] && ! on 'test -e /dev/mapper/bigdisk'; then ask DISK_PASS "passphrase of drill's 1 TB disk"; fi
+  if ! on 'systemctl is-active -q homelab-restore-files'; then
+    if [ "$WANT_VAULT" = yes ]; then confirm yes "The vault, the journal included, will be restored onto drill. Only totals are shown."; fi
+    ask RESTIC_REPOSITORY "Restic repository (s3:...)"; ask RESTIC_PASSWORD "Restic password"
+    ask AWS_ACCESS_KEY_ID "Restic's access key ID";     ask AWS_SECRET_ACCESS_KEY "Restic's secret access key"
+    url=${RESTIC_REPOSITORY#s3:}; url=https://${url#https://}
+    region=$(grep -oP 's3\.\K[^.]+(?=\.backblazeb2)' <<<"$url") || stop "the restic repository is not s3:s3.<region>.backblazeb2.com/<bucket>"
+    code=$(printf 'user = "%s:%s"\n' "$AWS_ACCESS_KEY_ID" "$AWS_SECRET_ACCESS_KEY" |
+      curl -sS -m 20 --retry 3 -K - --aws-sigv4 "aws:amz:$region:s3" -o /dev/null -w '%{http_code}' "${url%/}/config") || code=none
+    [ "$code" = 200 ] || stop "B2 answered $code for the restic repository: check the repository and the two keys"
+    say "restic repository found"
+  fi
+fi
+if ! done_ 4; then
+  ask AGE_KEY "Cluster age key (AGE-SECRET-KEY-1...)"
+  [ "$(printf '%s\n' "$AGE_KEY" | age-keygen -y 2>/dev/null || true)" = "$(grep -o 'age1[0-9a-z]*' .sops.yaml | head -1)" ] || stop "that is not the cluster age key"
+  say "age key matches"
+  ask GITHUB_TOKEN "GitHub token (core-infra only: Administration and Contents, read and write)"
+  code=$(printf 'header = "Authorization: Bearer %s"\n' "$GITHUB_TOKEN" |
+    curl -sS -m 20 --retry 3 -o /dev/null -w '%{http_code}' -K - https://api.github.com/repos/ejsadiarin/core-infra/keys) || code=none
+  [ "$code" = 200 ] || stop "GitHub answered $code to that token"
+  say "GitHub token accepted"
+fi
+say "everything needed is here. From now on it runs by itself"
+
+# --- 1. Host ---------------------------------------------------------------------------------------------
+if ! done_ 1; then
+  stage 1 "prepare $TARGET"
+  as_root prepare.sh NIC NODE_IPS
+  finish 1
+fi
+
+# --- 2. Files, started now, waited for before stage 6 ------------------------------------------------------
+if ! done_ 2; then
+  stage 2 "photos and vault, in the background"
+  NEED_MOUNT=no
+  if [ "$MODE" = drill ] && [ "$LIBRARY" = all ]; then DISK=/dev/sda1; NEED_MOUNT=yes; as_root drill-disk.sh DISK DISK_PASS; fi
+  if [ "$LIBRARY" = sample ]; then echo "$YEAR" > "$STATE/sample"; else rm -f "${STATE:?}/sample"; fi
+  as_root files.sh RESTIC_REPOSITORY RESTIC_PASSWORD AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY WANT_VAULT LIBRARY YEAR NEED_MOUNT
+  touch "$STATE/files"; T_FILES=$T0
+fi
+
+# --- 3. Cluster ------------------------------------------------------------------------------------------
+if ! done_ 3; then
+  stage 3 "k3s, Cilium, CoreDNS"
+  CONFIG="cluster-init: true
+node-name: sirius
+tls-san:
+  - $TS_IP"
+  if [ "$MODE" = real ]; then CONFIG+="
+  - k3s.lab.ejsadiarin.com
+  - $LAN_IP"; fi
+  CONFIG+='
+write-kubeconfig-mode: "0600"
+secrets-encryption: true
+flannel-backend: none
+disable-network-policy: true
+disable-kube-proxy: true
+disable: [traefik, servicelb, local-storage, coredns]
+etcd-expose-metrics: true
+kube-controller-manager-arg: ["bind-address=0.0.0.0"]
+kube-scheduler-arg: ["bind-address=0.0.0.0"]'
+  if [ "$MODE" = real ]; then          # never on a drill: S3 retention would delete production's snapshots
+    s=$(SOPS_AGE_KEY=$AGE_KEY sops -d --output-type json infrastructure/controllers/longhorn/b2.sops.yaml | jq -c '.stringData // (.data | map_values(@base64d))')
+    region=$(jq -r '.AWS_ENDPOINTS' <<<"$s" | grep -oP 's3\.\K[^.]+(?=\.backblazeb2)')
+    CONFIG+="
+etcd-snapshot-schedule-cron: \"0 */6 * * *\"
+etcd-snapshot-retention: 28
+etcd-s3-retention: 28
+etcd-s3: true
+etcd-s3-endpoint: s3.$region.backblazeb2.com
+etcd-s3-region: $region
+etcd-s3-bucket: $(grep -m1 -oP 'destinationPath: s3://\K[^/]+' apps/coregateway/coredb.yaml)
+etcd-s3-folder: etcd
+etcd-s3-access-key: $(jq -r .AWS_ACCESS_KEY_ID <<<"$s")
+etcd-s3-secret-key: $(jq -r .AWS_SECRET_ACCESS_KEY <<<"$s")"; unset s
+  fi
+  as_root k3s.sh CONFIG K3S_VERSION; unset CONFIG
+  mkdir -p "$HOME/.kube"
+  if [ "$MODE" = real ]; then
+    api=k3s.lab.ejsadiarin.com
+    if [ -s "$KUBECONFIG" ]; then cp -p "$KUBECONFIG" "$KUBECONFIG.before-restore"; fi
+  else api=$TS_IP; fi
+  root_line 'cat /etc/rancher/k3s/k3s.yaml' | sed "s/127.0.0.1/$api/" > "$KUBECONFIG.new"
+  mv "$KUBECONFIG.new" "$KUBECONFIG"
+  check_api; retry kubectl get --raw /readyz >/dev/null
+  for crd in gatewayclasses gateways httproutes referencegrants grpcroutes backendtlspolicies tlsroutes; do
+    retry kubectl apply --server-side -f "https://raw.githubusercontent.com/kubernetes-sigs/gateway-api/$GWAPI/config/crd/standard/gateway.networking.k8s.io_$crd.yaml" >/dev/null
+  done
+  say "Gateway API definitions in place"
+  set=(); if [ "$MODE" = drill ]; then set=(--set "k8sServiceHost=$TS_IP" --set "devices={$NIC,tailscale0}"); fi
+  retry helm upgrade --install cilium cilium --repo https://helm.cilium.io --version "$CILIUM" -n kube-system \
+    -f infrastructure/controllers/cilium/values.yaml "${set[@]}" >/dev/null
+  for w in ds/cilium ds/cilium-envoy deploy/cilium-operator; do kubectl -n kube-system rollout status "$w" --timeout=10m; done
+  retry helm upgrade --install coredns coredns --repo https://coredns.github.io/helm --version "$COREDNS" -n kube-system \
+    -f infrastructure/controllers/coredns/values.yaml >/dev/null
+  kubectl wait --for=condition=Ready node/sirius --timeout=5m
+  sel=$(kubectl -n kube-system exec ds/cilium -c cilium-agent -- cilium-dbg shell -- db/show devices | awk -v n="$NIC" '$1=="tailscale0" || $1==n' | grep -c ' true ') || sel=0
+  [ "$sel" = 2 ] || stop "Cilium selected $sel of 2 network cards"
+  dns() { [ "$(kubectl -n kube-system get pods -l k8s-app=kube-dns --no-headers | grep -c '1/1 *Running')" -ge 1 ]; }
+  for _ in $(seq 60); do if dns; then break; fi; sleep 3; done
+  dns || stop "no CoreDNS pod is running"
+  if [ "$CONNECTIVITY" = yes ]; then
+    say "Cilium's connectivity test, about 13 minutes; full output in $STATE/connectivity"
+    if cilium connectivity test --external-target www.google.com. > "$STATE/connectivity" 2>&1; then tail -1 "$STATE/connectivity"
+    else
+      bad=$(grep -oP 'Test \[\K[^]]+(?=\]:$)' "$STATE/connectivity" | sort -u | paste -sd' ') || bad=
+      [ "$bad" = no-unexpected-packet-drops ] || stop "connectivity test: ${bad:-no result}. See $STATE/connectivity"
+      say "only no-unexpected-packet-drops failed: the router's VLAN frames (homelab-k3s.md 5.4)"
+    fi
+    kubectl delete namespace cilium-test-1 cilium-test-ccnp1 cilium-test-ccnp2 --ignore-not-found --timeout=5m >/dev/null
+  fi
+  finish 3
+fi
+check_api
+
+# --- 4. Flux ---------------------------------------------------------------------------------------------
+paused() { [ "$(kubectl -n flux-system get kustomization apps -o jsonpath='{.spec.suspend}' 2>/dev/null || true)" = true ]; }
+if ! done_ 4; then
+  stage 4 "Flux, with the apps paused"
+  if [ "$MODE" = real ]; then path=clusters/homelab; else path=clusters/drill; fi
+  kubectl create namespace flux-system --dry-run=client -o yaml | kubectl apply --server-side -f - >/dev/null
+  printf '%s\n' "$AGE_KEY" | kubectl -n flux-system create secret generic sops-age --from-file=age.agekey=/dev/stdin --dry-run=client -o yaml |
+    kubectl apply --server-side -f - >/dev/null
+  # flux suspend, never kubectl patch: Flux undoes kubectl's edits (guide 4.6)
+  ( trap - ERR EXIT; until flux suspend kustomization apps >/dev/null 2>&1; do sleep 1; done ) & BG+=($!)
+  GITHUB_TOKEN=$GITHUB_TOKEN flux bootstrap github --owner=ejsadiarin --repository=core-infra --personal --branch=main --path=$path 2>&1 | grep -E '✔|✗|error' || true
+  for _ in $(seq 60); do if paused; then break; fi; sleep 2; done
+  paused || stop "the apps are NOT paused: run  KUBECONFIG=$KUBECONFIG flux suspend kustomization apps"
+  say "apps paused. Waiting for the platform"
+  ready() { kubectl -n flux-system get kustomization "$1" -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null || true; }
+  for i in $(seq 100); do
+    c=$(ready infra-controllers); g=$(ready infra-configs)
+    if [ "$c$g" = TrueTrue ]; then break; fi
+    if [ $((i % 4)) = 0 ]; then say "controllers ${c:-waiting}, configs ${g:-waiting}"; fi; sleep 15
+  done
+  [ "$c$g" = TrueTrue ] || stop "the platform is not ready: flux get kustomizations; flux get helmreleases -A"
+  paused || stop "the apps lost their pause"
+  finish 4
+  say "you can delete the GitHub token now"
+fi
+
+# --- 5. Volumes ------------------------------------------------------------------------------------------
+lh() { kubectl -n longhorn-system "$@"; }
+if ! done_ 5; then
+  stage 5 "Longhorn volumes from B2"
+  paused || stop "the apps are not paused"
+  n=$(lh get volumes.longhorn.io -o name | wc -l)
+  [ "$n" = 0 ] || stop "$n Longhorn volumes exist already: guide section 9"
+  SB=
+  for _ in $(seq 40); do
+    SB=$(lh get systembackups.longhorn.io -o json | jq -r '[.items[] | select(.status.state=="Ready")] | sort_by(.status.createdAt) | last | select(.) | "\(.metadata.name) \(.status.createdAt)"')
+    if [ -n "$SB" ]; then break; fi; sleep 15
+  done
+  [ -n "$SB" ] || stop "Longhorn sees no system backup in B2"
+  say "system backup of ${SB#* }"
+  for ns in coregateway ntfy immich; do kubectl create namespace $ns --dry-run=client -o yaml | kubectl apply --server-side -f - >/dev/null; done
+  if [ "$MODE" = drill ]; then         # the restored set brings production's jobs: they would write to its store
+    ( trap - ERR EXIT; while :; do lh delete recurringjobs.longhorn.io --all --ignore-not-found >/dev/null 2>&1 || true; sleep 2; done ) & JOBS=$!; BG+=("$JOBS")
+  fi
+  R=restore-$(date +%Y%m%d-%H%M%S)
+  kubectl create -f - >/dev/null <<Y
+apiVersion: longhorn.io/v1beta2
+kind: SystemRestore
+metadata: {name: $R, namespace: longhorn-system}
+spec: {systemBackup: ${SB% *}}
+Y
+  st=
+  for _ in $(seq 180); do
+    st=$(lh get systemrestores.longhorn.io "$R" -o jsonpath='{.status.state}' 2>/dev/null || true)
+    if [ "$st" = Completed ] || [ "$st" = Error ]; then break; fi; sleep 10
+  done
+  [ "$st" = Completed ] || stop "the volume restore ended as \"$st\""
+  left=1
+  for _ in $(seq 180); do
+    left=$(lh get volumes.longhorn.io -o json | jq '[.items[] | select(.status.restoreRequired==true or .status.state!="detached")] | length')
+    if [ "$left" = 0 ]; then break; fi; sleep 10
+  done
+  [ "$left" = 0 ] || stop "$left volumes are still restoring"
+  if [ "$MODE" = drill ]; then
+    sleep 6; kill "$JOBS" 2>/dev/null || true
+    lh delete recurringjobs.longhorn.io --all --ignore-not-found >/dev/null 2>&1
+    [ "$(lh get recurringjobs.longhorn.io -o name | wc -l)" = 0 ] || stop "production's backup jobs are on the drill: delete them now (guide 4.7)"
+  fi
+  newest=$(lh get backupvolumes.longhorn.io -o json | jq -c '[.items[] | {key: .spec.volumeName, value: .status.lastBackupName}] | from_entries')
+  lh get volumes.longhorn.io -o json | jq -r --argjson n "$newest" '.items[] | ("backup=" + ($n[.metadata.name] // "?")) as $b | "  \(.status.kubernetesStatus.pvcName): \(if ((.spec.fromBackup // "") | contains($b)) then "its newest backup" else "an OLDER backup: guide section 9" end)"'
+  for c in ntfy/ntfy-data coregateway/coregateway-backups; do
+    [ "$(kubectl -n ${c%/*} get pvc ${c#*/} -o jsonpath='{.status.phase}')" = Bound ] || stop "$c is not Bound"
+  done
+  finish 5
+fi
+
+# --- 2, continued: wait for the files -----------------------------------------------------------------------
+if ! done_ 2; then
+  stage 2 "wait for the photos and the vault"; T0=${T_FILES:-$T0}
+  while :; do
+    if on 'cat /run/homelab-restore/status' > "$STATE/files.new" 2>/dev/null; then mv "$STATE/files.new" "$STATE/files"; fi
+    if grep -q ' DONE$' "$STATE/files"; then break; fi
+    if grep -q ' FAILED ' "$STATE/files"; then tail -3 "$STATE/files"; stop "the file restore failed. Its log can hold file names: read it yourself, with sudo, in /run/homelab-restore/log on $TARGET. Then run this again"; fi
+    if on true && ! on 'systemctl is-active -q homelab-restore-files' && ! on "grep -qE ' (DONE\$|FAILED )' /run/homelab-restore/status"; then stop "the file restore is not running on $TARGET (a reboot?): run this again"; fi
+    say "$(tail -1 "$STATE/files" | cut -d' ' -f2-) - used on that disk: $(on "df -h --output=used ~/services/immich 2>/dev/null | tail -1 | tr -d ' '" || echo '?')"
+    sleep 120
+  done
+  grep ' ok ' "$STATE/files" | cut -d' ' -f2-
+  if grep -qE ' ok .*missing=[1-9]' "$STATE/files"; then stop "files are missing from the restore"; fi
+  if [ "$MODE" = real ] && ! on 'test -d ~/vault && [ -n "$(ls -A ~/vault)" ]'; then
+    confirm ready "The vault: install Syncthing on sirius and let it fill ~/vault from the laptop (guide 4.4)."
+  fi
+  finish 2
+fi
+
+# --- 6. Databases and apps ---------------------------------------------------------------------------------
+if ! done_ 6; then
+  stage 6 "databases and apps"
+  if [ "$MODE" = drill ]; then
+    # Prove the block first: the same pod gets out from "default", and not from "immich".
+    probe() {
+      kubectl -n "$1" delete pod egress-probe --ignore-not-found >/dev/null
+      kubectl -n "$1" run egress-probe --image=busybox:1.37 --restart=Never --command -- sh -c 'sleep 5; nc -z -w 5 1.1.1.1 443 && echo OPEN || echo closed' >/dev/null
+      kubectl -n "$1" wait --for=jsonpath='{.status.phase}'=Succeeded pod/egress-probe --timeout=3m >/dev/null
+      kubectl -n "$1" logs egress-probe; kubectl -n "$1" delete pod egress-probe >/dev/null
+    }
+    a=$(probe default); b=$(probe immich)
+    [ "$a/$b" = OPEN/closed ] || stop "the block on outgoing traffic is not proven (default: $a, immich: $b): the apps stay paused"
+    say "outgoing traffic is blocked for the apps"
+  fi
+  rm -f "${STATE:?}/recovery" "${STATE:?}/recovery-coredb.log" "${STATE:?}/recovery-immich-database.log"
+  # The recovery pods and their logs disappear: keep the logs while they run. They answer pass bar check 3.
+  for x in coregateway/coredb immich/immich-database; do
+    ( trap - ERR EXIT; set +e; ns=${x%/*}; c=${x#*/}
+      for _ in $(seq 900); do
+        p=$(kubectl -n "$ns" get pods -o name 2>/dev/null | grep "/$c-1-full-recovery" | tail -1)
+        if [ -n "$p" ]; then
+          kubectl -n "$ns" logs "$p" --all-containers --tail=-1 > "$STATE/r.$c" 2>/dev/null
+          if [ -s "$STATE/r.$c" ]; then cp "$STATE/r.$c" "$STATE/recovery-$c.log"; fi
+        fi
+        sleep 2
+      done ) & BG+=("$!")
+  done
+  R0=$(date +%s)
+  flux resume kustomization apps --timeout=10m || true
+  for x in coregateway/coredb immich/immich-database; do
+    ok=
+    for _ in $(seq 360); do
+      if [ "$(kubectl -n ${x%/*} get clusters.postgresql.cnpg.io ${x#*/} -o jsonpath='{.status.phase}' 2>/dev/null || true)" = "Cluster in healthy state" ]; then ok=1; break; fi; sleep 5
+    done
+    [ -n "$ok" ] || stop "${x#*/} did not recover: kubectl -n ${x%/*} describe cluster ${x#*/}"
+    say "${x#*/} recovered"
+  done
+  last=$(grep -ohP 'last completed transaction was at log time \K[0-9-]+ [0-9:.]+[+-][0-9:]+' "$STATE/recovery-coredb.log" 2>/dev/null | tail -1) || last=
+  if [ -n "$last" ]; then echo "$R0 $(date -d "$last" +%s)" > "$STATE/recovery"; say "coredb's last recovered change: $last"; else say "coredb's recovery end time was not caught (check 3)"; fi
+  # Pods that crashed while the databases recovered wait up to 5 minutes before they try again.
+  for ns in coregateway immich ntfy; do kubectl -n $ns wait deploy --all --for=condition=Available --timeout=20m; done
+  finish 6
+fi
+
+# --- 7. Names ----------------------------------------------------------------------------------------------
+if [ "$MODE" = real ] && ! done_ 7; then
+  stage 7 "names"
+  confirm routes "sirius will serve *.lab on the tailnet: production traffic comes here."
+  root_line 'tailscale set --accept-routes=false --advertise-routes=172.31.255.1/32,172.31.255.2/32'
+  finish 7
+fi
+
+# --- 8. Verify ---------------------------------------------------------------------------------------------
+stage 8 "verify"
+"$HERE/homelab-verify" --mode "$MODE" || stop "the pass bar did not pass. Fix it, then run this again"
+finish 8
+total=$(( ($(date +%s) - $(cat "$STATE/started")) / 60 ))
+echo; echo "Run log line (guide, last section):"
+echo "| $(date +%F) | $MODE, by script, library: $LIBRARY | A | PASS | $total min in all; minutes per stage: $(awk '{t[$1]=$2} END{for (s=1; s<=8; s++) if (s in t) printf "%s%d: %.0f", (n++ ? ", " : ""), s, t[s]/60}' "$STATE/times") | |"
+if [ "$MODE" = real ]; then cat <<'X'
+
+Left to do by hand (guide 4.10):
+  1. The new server token into the password manager:  ssh -t sirius sudo cat /var/lib/rancher/k3s/server/token
+  2. homelab joins as an agent (homelab-k3s.md 6), and advertises the same routes (13.2)
+  3. The nightly file backups on sirius and homelab: scripts/backup-check/install (guide 2.5)
+  4. Tomorrow: the 06:00 backup check passes. Then the databases' read side to the new lineage (2.2)
+  5. Delete the GitHub token, and the old deploy key if GitHub lists two
+X
+else echo; echo "The drill is up. Look around:  scripts/restore/drill-browser    Then:  homelab-restore --mode drill --teardown"; fi

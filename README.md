@@ -116,7 +116,7 @@ written in `apps/coregateway/`. Change the tag and push first.
 | `clusters/` | Flux entry points: `homelab`, and `drill` for the restore drill |
 | `infrastructure/` | The platform: Cilium, CoreDNS, cert-manager, Longhorn, CloudNativePG, the Gateways |
 | `apps/` | What runs on the cluster |
-| `scripts/` | `,core-status`, `,backup-now`, `backup-check`, `check-docs` |
+| `scripts/` | `,core-status`, `,backup-now`, `backup-check`, `restore`, `check-docs` |
 | Other folders | One per Compose service. Several no longer run |
 
 Secrets are `*.sops.yaml`

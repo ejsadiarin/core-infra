@@ -1,0 +1,136 @@
+#!/usr/bin/env bash
+# The pass bar (docs/homelab-backup-restore.md section 3), one line per check. Changes nothing on the cluster.
+#   homelab-verify --mode drill|real [--no-photos]
+# Runs on its own too: "--mode real" checks production. Checks 3 and 6 need a homelab-restore run.
+. "$(dirname "$(readlink -f "$0")")/lib.sh"
+PHOTOS=yes; m=
+while [ $# -gt 0 ]; do case $1 in
+  --mode) m=${2:-}; shift 2 ;;  --no-photos) PHOTOS=no; shift ;;
+  *) sed -n '2,5p' "$0"; exit 2 ;; esac; done
+set_mode "$m"; check_api
+T=$(mktemp -d); TUN=; trap '[ -z "$TUN" ] || kill "$TUN" 2>/dev/null || true; rm -rf "${T:?}"' EXIT
+FAILS=0; NOT=0
+pass() { printf 'PASS  %s\n' "$*"; }
+fail() { printf 'FAIL  %s\n' "$*"; FAILS=$((FAILS + 1)); }
+skip() { printf 'NOT CHECKED  %s\n' "$*"; NOT=$((NOT + 1)); }
+
+platform() {
+  local bad
+  bad=$( { kubectl get nodes -o json | jq -r '.items[] | select(any(.status.conditions[]; .type=="Ready" and .status=="True") | not) | "node \(.metadata.name)"'
+    kubectl get kustomizations.kustomize.toolkit.fluxcd.io,helmreleases.helm.toolkit.fluxcd.io -A -o json |
+      jq -r '.items[] | select(.spec.suspend == true or (any(.status.conditions[]?; .type=="Ready" and .status=="True") | not)) | "\(.kind) \(.metadata.name)"'
+    kubectl get deploy -n coregateway -o json | jq -r '.items[] | select((.status.availableReplicas // 0) < .spec.replicas) | "deploy \(.metadata.name)"'
+    kubectl get deploy -n immich -o json | jq -r '.items[] | select((.status.availableReplicas // 0) < .spec.replicas) | "deploy \(.metadata.name)"'
+    kubectl get deploy -n ntfy -o json | jq -r '.items[] | select((.status.availableReplicas // 0) < .spec.replicas) | "deploy \(.metadata.name)"'; } | paste -sd, -)
+  if [ -z "$bad" ]; then pass "1 platform: nodes, Flux and every app ready"; else fail "1 platform: not ready: $bad"; fi
+}
+
+compare() {   # number, name, dump counts, live counts
+  local out
+  if [ ! -s "$3" ] || [ ! -s "$4" ]; then fail "$1 $2: no counts to compare"; return; fi
+  out=$(LC_ALL=C join -a1 -e MISSING -o 0,1.2,2.2 "$3" "$4" | awk '
+    {d+=$2} $3=="MISSING" {bad=bad" "$1"(missing)"; next} {l+=$3} $3 < $2*0.99 {bad=bad" "$1"("$2"->"$3")"}
+    END {print (bad=="" ? "ok" : "bad"); print NR " tables, " d " rows in the dump, " l " in the database" (bad=="" ? "" : ", behind:" bad)}')
+  if [ "$(head -1 <<<"$out")" = ok ]; then pass "$1 $2: $(tail -1 <<<"$out")"; else fail "$1 $2: $(tail -1 <<<"$out")"; fi
+}
+
+coredb() {
+  local d
+  d=$(kubectl -n coregateway exec deploy/coregateway-api -- sh -c 'ls /backups/coredb-nightly-*.dump | tail -1') || d=
+  [ -n "$d" ] || { fail "2 coredb: no nightly dump in the restored volume"; return; }
+  kubectl -n coregateway exec deploy/coregateway-api -- cat "$d" |
+    kubectl -n coregateway exec -i "$(primary coregateway coredb)" -c postgres -- pg_restore --data-only -f - | dump_counts > "$T/c.dump" || true
+  live_counts coregateway "$(primary coregateway coredb)" coredb > "$T/c.live" || true
+  compare 2 "coredb against ${d##*/}" "$T/c.dump" "$T/c.live"
+}
+immichdb() {
+  local d
+  d=$(kubectl -n immich exec deploy/immich-server -- sh -c 'ls -t /data/backups/immich-db-backup-*.sql.gz | head -1') || d=
+  [ -n "$d" ] || { fail "4 Immich's database: no nightly dump in library/backups"; return; }
+  kubectl -n immich exec deploy/immich-server -- cat "$d" | gunzip | dump_counts > "$T/i.dump" || true
+  live_counts immich "$(primary immich immich-database)" immich > "$T/i.live" || true
+  compare 4 "Immich's database against ${d##*/}" "$T/i.dump" "$T/i.live"
+}
+primary() { kubectl -n "$1" get clusters.postgresql.cnpg.io "$2" -o jsonpath='{.status.currentPrimary}'; }
+
+fresh() {
+  [ -s "$STATE/recovery" ] || { skip "3 coredb fresh: homelab-restore did not record a recovery"; return; }
+  local at last gap
+  read -r at last < "$STATE/recovery"; gap=$((at - last))
+  if [ $gap -le 900 ]; then pass "3 coredb fresh: the last recovered change was $((gap / 60)) min old"
+  else fail "3 coredb fresh: the last recovered change was $((gap / 60)) min old when the recovery started"; fi
+}
+
+vault() {
+  local v f x
+  v=$(grep -h ' vault ok ' "$STATE/files" 2>/dev/null | tail -1) || v=
+  [ -n "$v" ] || { skip "6 vault: homelab-restore did not restore it"; return; }
+  f=$(grep -o 'files=[0-9]*' <<<"$v" | cut -d= -f2); x=$(grep -o 'missing=[0-9]*' <<<"$v" | cut -d= -f2)
+  if [ "$x" = 0 ] && [ "$f" -gt 0 ]; then pass "6 vault: all $f files of the snapshot are on disk"; else fail "6 vault: $x of $f files missing"; fi
+}
+
+volumes() {
+  local bad n
+  n=$(kubectl -n longhorn-system get volumes.longhorn.io -o name | wc -l)
+  bad=$(kubectl -n longhorn-system get volumes.longhorn.io -o json | jq -r --arg m "$MODE" '.items[] |
+    select(.status.state != "attached" or ((.status.robustness == "healthy" or ($m == "drill" and .status.robustness == "degraded")) | not)) |
+    "\(.status.kubernetesStatus.pvcName) \(.status.state) \(.status.robustness)"' | paste -sd, -)
+  if [ -z "$bad" ] && [ "$n" -gt 0 ]; then pass "7 volumes: $n attached"; else fail "7 volumes: ${bad:-none found}"; fi
+}
+
+services() {
+  local p c bad=""
+  p=$((20000 + RANDOM % 20000))
+  "${SSH[@]}" -N -o ExitOnForwardFailure=yes -L "127.0.0.1:$p:$GATEWAY_IP:443" "$TARGET" & TUN=$!
+  for _ in 1 2 3 4 5 6 7 8 9 10; do if (: </dev/tcp/127.0.0.1/$p) 2>/dev/null; then break; fi; sleep 1; done
+  get() { curl -sk -m 15 --connect-to "$1:443:127.0.0.1:$p" "https://$1$2" "${@:3}" || true; }
+  c=$(get core.lab.ejsadiarin.com / -o /dev/null -w '%{http_code}');  [ "$c" = 200 ] || bad="$bad core=$c"
+  c=$(get immich.lab.ejsadiarin.com /api/server/ping);                [[ $c == *pong* ]] || bad="$bad immich"
+  c=$(get ntfy.lab.ejsadiarin.com /v1/health);                        [[ $c == *'"healthy":true'* ]] || bad="$bad ntfy"
+  if [ -z "$bad" ]; then pass "8 services: CORE, Immich and ntfy answer. Log in yourself: that is the rest of this check"; else fail "8 services:$bad"; fi
+}
+
+isolation() {   # a drill only: rule 3 of the guide
+  local j p b
+  j=$(kubectl -n longhorn-system get recurringjobs.longhorn.io -o name | wc -l)
+  p=$(kubectl get ciliumclusterwidenetworkpolicies -o json | jq '[.items[] | select(.metadata.name | startswith("drill-no-")) | select(any(.status.conditions[]?; .type=="Valid" and .status=="True"))] | length')
+  b=$( { kubectl get scheduledbackups.postgresql.cnpg.io -A -o name; kubectl get clusters.postgresql.cnpg.io -A -o json | jq -r '.items[] | select(.spec.plugins != null) | .metadata.name'
+         kubectl get namespace cloudflared --ignore-not-found -o name; } | wc -l)
+  if [ "$j" = 0 ] && [ "$p" = 2 ] && [ "$b" = 0 ]; then pass "- isolation: no backup jobs, no archiving, no tunnel, outgoing traffic blocked"
+  else fail "- isolation: $j Longhorn jobs, $b other writers, $p of 2 block policies"; fi
+}
+
+photos() {    # every restored original against the SHA-1 Immich stored at upload
+  [ "$PHOTOS" = yes ] || { skip "5 photos and videos: --no-photos"; return; }
+  local w='.local/state/homelab-verify' n line only
+  n=$(on "cat $w/result 2>/dev/null" || true)
+  if ! on "pgrep -f '[h]omelab-verify/job' >/dev/null"; then
+    only=$(cat "$STATE/sample" 2>/dev/null || true)      # a sample drill: that year's originals only
+    kubectl -n immich exec "$(primary immich immich-database)" -c postgres -- psql -d immich -At -c \
+      "select encode(checksum,'hex') || '  ' || \"originalPath\" from asset where not \"isExternal\" and \"originalPath\" like '%${only:+/library/admin/$only/}%' and \"createdAt\" < now() - interval '1 day'" |
+      sed "s#  /data/#  $LIB_DIR/#" | on "umask 077; rm -rf ~/.local/state/homelab-verify; mkdir -p $w; cat > $w/sums"
+    on "cat > $w/job; nohup setsid bash $w/job >/dev/null 2>&1 </dev/null &" <<'X'
+cd ~/.local/state/homelab-verify; export LC_ALL=C
+split -n l/2 sums part.
+for f in part.a?; do nice ionice -c3 sha1sum -c "$f" > "$f.out" 2>/dev/null & done; wait
+cat part.*.out > all
+echo "$(grep -c ': OK$' all) $(grep -c ': FAILED open or read$' all) $(grep -c ': FAILED$' all) $(wc -l < sums)" > result
+rm -f sums part.* all
+X
+  fi
+  while :; do
+    line=$(on "cat $w/result 2>/dev/null || { cat $w/part.*.out 2>/dev/null | wc -l; }" || true)
+    if [ "$(wc -w <<<"$line")" = 4 ]; then break; fi
+    say "photos checked so far: ${line:-?}" >&2; sleep 60
+  done
+  read -r ok gone damaged total <<<"$line"
+  if [ "$ok" = "$total" ] && [ "$total" -gt 0 ]; then pass "5 photos and videos: all $total originals match"
+  else fail "5 photos and videos: $ok of $total match, $gone missing, $damaged damaged"; fi
+}
+
+echo "== homelab-verify, mode $MODE, $(date '+%F %T')"
+platform; coredb; fresh; immichdb; vault; volumes; services
+if [ "$MODE" = drill ]; then isolation; fi
+photos
+echo; echo "$FAILS failed, $NOT not checked"
+[ $FAILS = 0 ]
