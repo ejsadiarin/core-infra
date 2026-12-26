@@ -387,7 +387,6 @@ if ! done_ 6; then
         sleep 2
       done ) & BG+=("$!")
   done
-  R0=$(date +%s)
   flux resume kustomization apps --timeout=10m || true
   for x in coregateway/coredb immich/immich-database; do
     ok=
@@ -395,10 +394,11 @@ if ! done_ 6; then
       if [ "$(kubectl -n ${x%/*} get clusters.postgresql.cnpg.io ${x#*/} -o jsonpath='{.status.phase}' 2>/dev/null || true)" = "Cluster in healthy state" ]; then ok=1; break; fi; sleep 5
     done
     [ -n "$ok" ] || stop "${x#*/} did not recover: kubectl -n ${x%/*} describe cluster ${x#*/}"
+    if [ "$x" = coregateway/coredb ]; then ENDED=$(date +%s); fi
     say "${x#*/} recovered"
   done
   last=$(grep -ohP 'last completed transaction was at log time \K[0-9-]+ [0-9:.]+[+-][0-9:]+' "$STATE/recovery-coredb.log" 2>/dev/null | tail -1) || last=
-  if [ -n "$last" ]; then echo "$R0 $(date -d "$last" +%s)" > "$STATE/recovery"; say "coredb's last recovered change: $last"; else say "coredb's recovery end time was not caught (check 3)"; fi
+  if [ -n "$last" ]; then echo "$ENDED $(date -d "$last" +%s)" > "$STATE/recovery"; say "coredb's last recovered change: $last"; else say "coredb's recovery end time was not caught (check 3)"; fi
   # Pods that crashed while the databases recovered wait up to 5 minutes before they try again.
   for ns in coregateway immich ntfy; do kubectl -n $ns wait deploy --all --for=condition=Available --timeout=20m; done
   finish 6

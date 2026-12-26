@@ -7,12 +7,21 @@ PHOTOS=yes; m=
 while [ $# -gt 0 ]; do case $1 in
   --mode) m=${2:-}; shift 2 ;;  --no-photos) PHOTOS=no; shift ;;
   *) sed -n '2,5p' "$0"; exit 2 ;; esac; done
-set_mode "$m"; check_api
-T=$(mktemp -d); TUN=; trap '[ -z "$TUN" ] || kill "$TUN" 2>/dev/null || true; rm -rf "${T:?}"' EXIT
+set_mode "$m"; T=$(mktemp -d); TUN=; trap '[ -z "$TUN" ] || kill "$TUN" 2>/dev/null || true; rm -rf "${T:?}"' EXIT
 FAILS=0; NOT=0
 pass() { printf 'PASS  %s\n' "$*"; }
 fail() { printf 'FAIL  %s\n' "$*"; FAILS=$((FAILS + 1)); }
 skip() { printf 'NOT CHECKED  %s\n' "$*"; NOT=$((NOT + 1)); }
+
+# A dropped connection is tried again: it says nothing about the restore.
+again() { local n; for n in 1 2 3 4; do if "$@" 2>>"$T/errors"; then return 0; fi; sleep 3; done; return 1; }
+whole_live() { local x; x=$(cat); grep -qx COMPLETE <<<"$x" || return 1; grep -vx COMPLETE <<<"$x" | LC_ALL=C sort > "$1"; }
+kubectl() {
+  local o n
+  if [[ " $* " != *" get "* ]]; then command kubectl "$@"; return; fi
+  for n in 1 2 3 4; do if o=$(command kubectl "$@" 2>>"$T/errors"); then [ -z "$o" ] || printf '%s\n' "$o"; return 0; fi; sleep 3; done
+  return 1
+}
 
 platform() {
   local bad
@@ -35,30 +44,35 @@ compare() {   # number, name, dump counts, live counts
 }
 
 coredb() {
-  local d
-  d=$(kubectl -n coregateway exec deploy/coregateway-api -- sh -c 'ls /backups/coredb-nightly-*.dump | tail -1') || d=
+  local d p sum
+  p=$(primary coregateway coredb)
+  d=$(again kubectl -n coregateway exec deploy/coregateway-api -- sh -c 'ls /backups/coredb-nightly-*.dump | tail -1') || d=
   [ -n "$d" ] || { fail "2 coredb: no nightly dump in the restored volume"; return; }
-  kubectl -n coregateway exec deploy/coregateway-api -- cat "$d" |
-    kubectl -n coregateway exec -i "$(primary coregateway coredb)" -c postgres -- pg_restore --data-only -f - | dump_counts > "$T/c.dump" || true
-  live_counts coregateway "$(primary coregateway coredb)" coredb > "$T/c.live" || true
-  compare 2 "coredb against ${d##*/}" "$T/c.dump" "$T/c.live"
+  sum=$(again kubectl -n coregateway exec deploy/coregateway-api -- sha256sum "$d" | cut -d' ' -f1)
+  fetch() { kubectl -n coregateway exec deploy/coregateway-api -- cat "$d" > "$T/c.file" && [ "$(sha256sum < "$T/c.file" | cut -d' ' -f1)" = "$sum" ]; }
+  count() { kubectl -n coregateway exec -i "$p" -c postgres -- bash -o pipefail -c 'pg_restore -f - | LC_ALL=C awk "$1"' _ "$COUNT" < "$T/c.file" | whole "$T/c.dump"; }
+  live()  { live_counts coregateway "$p" coredb | whole_live "$T/c.live"; }
+  if again fetch && again count && again live; then compare 2 "coredb against ${d##*/}" "$T/c.dump" "$T/c.live"
+  else fail "2 coredb: the dump could not be read to its end"; fi
 }
 immichdb() {
-  local d
-  d=$(kubectl -n immich exec deploy/immich-server -- sh -c 'ls -t /data/backups/immich-db-backup-*.sql.gz | head -1') || d=
+  local d p
+  p=$(primary immich immich-database)
+  d=$(again kubectl -n immich exec deploy/immich-server -- sh -c 'ls -t /data/backups/immich-db-backup-*.sql.gz | head -1') || d=
   [ -n "$d" ] || { fail "4 Immich's database: no nightly dump in library/backups"; return; }
-  kubectl -n immich exec deploy/immich-server -- cat "$d" | gunzip | dump_counts > "$T/i.dump" || true
-  live_counts immich "$(primary immich immich-database)" immich > "$T/i.live" || true
-  compare 4 "Immich's database against ${d##*/}" "$T/i.dump" "$T/i.live"
+  count() { kubectl -n immich exec deploy/immich-server -- bash -o pipefail -c 'gunzip -c "$2" | LC_ALL=C awk "$1"' _ "$COUNT" "$d" | whole "$T/i.dump"; }
+  live()  { live_counts immich "$p" immich | whole_live "$T/i.live"; }
+  if again count && again live; then compare 4 "Immich's database against ${d##*/}" "$T/i.dump" "$T/i.live"
+  else fail "4 Immich's database: the dump could not be read to its end"; fi
 }
 primary() { kubectl -n "$1" get clusters.postgresql.cnpg.io "$2" -o jsonpath='{.status.currentPrimary}'; }
 
 fresh() {
   [ -s "$STATE/recovery" ] || { skip "3 coredb fresh: homelab-restore did not record a recovery"; return; }
-  local at last gap
-  read -r at last < "$STATE/recovery"; gap=$((at - last))
-  if [ $gap -le 900 ]; then pass "3 coredb fresh: the last recovered change was $((gap / 60)) min old"
-  else fail "3 coredb fresh: the last recovered change was $((gap / 60)) min old when the recovery started"; fi
+  local ended last gap
+  read -r ended last < "$STATE/recovery"; gap=$((ended - last)); if [ $gap -lt 0 ]; then gap=0; fi
+  if [ $gap -le 900 ]; then pass "3 coredb fresh: its last change was $((gap / 60)) min old when the recovery ended"
+  else fail "3 coredb fresh: its last change was $((gap / 60)) min old when the recovery ended"; fi
 }
 
 vault() {
@@ -102,13 +116,18 @@ isolation() {   # a drill only: rule 3 of the guide
 
 photos() {    # every restored original against the SHA-1 Immich stored at upload
   [ "$PHOTOS" = yes ] || { skip "5 photos and videos: --no-photos"; return; }
-  local w='.local/state/homelab-verify' n line only
-  n=$(on "cat $w/result 2>/dev/null" || true)
+  local w='.local/state/homelab-verify' line only ok gone damaged total
   if ! on "pgrep -f '[h]omelab-verify/job' >/dev/null"; then
     only=$(cat "$STATE/sample" 2>/dev/null || true)      # a sample drill: that year's originals only
-    kubectl -n immich exec "$(primary immich immich-database)" -c postgres -- psql -d immich -At -c \
-      "select encode(checksum,'hex') || '  ' || \"originalPath\" from asset where not \"isExternal\" and \"originalPath\" like '%${only:+/library/admin/$only/}%' and \"createdAt\" < now() - interval '1 day'" |
-      sed "s#  /data/#  $LIB_DIR/#" | on "umask 077; rm -rf ~/.local/state/homelab-verify; mkdir -p $w; cat > $w/sums"
+    local where p; p=$(primary immich immich-database)
+    where="from asset where not \"isExternal\" and \"originalPath\" like '%${only:+/library/admin/$only/}%' and \"createdAt\" < now() - interval '1 day'"
+    list() {
+      kubectl -n immich exec "$p" -c postgres -- psql -d immich -At -c "select encode(checksum,'hex') || '  ' || \"originalPath\" $where" -c "select 'COUNT ' || count(*) $where" > "$T/raw" &&
+        [ "$(tail -1 "$T/raw")" = "COUNT $(($(wc -l < "$T/raw") - 1))" ]
+    }
+    send() { sed '$d; s#  /data/#  '"$LIB_DIR"'/#' "$T/raw" > "$T/sums"
+      on "umask 077; rm -rf ~/.local/state/homelab-verify; mkdir -p $w; cat > $w/sums; sha256sum < $w/sums" < "$T/sums" > "$T/sent" && [ "$(cat "$T/sent")" = "$(sha256sum < "$T/sums")" ]; }
+    if ! again list || ! again send; then fail "5 photos and videos: the list did not arrive whole"; return; fi
     on "cat > $w/job; nohup setsid bash $w/job >/dev/null 2>&1 </dev/null &" <<'X'
 cd ~/.local/state/homelab-verify; export LC_ALL=C
 split -n l/2 sums part.
@@ -121,6 +140,7 @@ X
   while :; do
     line=$(on "cat $w/result 2>/dev/null || { cat $w/part.*.out 2>/dev/null | wc -l; }" || true)
     if [ "$(wc -w <<<"$line")" = 4 ]; then break; fi
+    if on true && ! on "pgrep -f '[h]omelab-verify/job' >/dev/null || test -e $w/result"; then fail "5 photos and videos: the check stopped on $TARGET (a reboot?). Run this again"; return; fi
     say "photos checked so far: ${line:-?}" >&2; sleep 60
   done
   read -r ok gone damaged total <<<"$line"
@@ -128,6 +148,7 @@ X
   else fail "5 photos and videos: $ok of $total match, $gone missing, $damaged damaged"; fi
 }
 
+check_api
 echo "== homelab-verify, mode $MODE, $(date '+%F %T')"
 platform; coredb; fresh; immichdb; vault; volumes; services
 if [ "$MODE" = drill ]; then isolation; fi
