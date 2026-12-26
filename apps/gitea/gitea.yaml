@@ -16,7 +16,7 @@ metadata:
   name: gitea
   namespace: gitea
 spec:
-  replicas: 0                        # 1 once the data is in
+  replicas: 1
   strategy: {type: Recreate}         # one writer on a ReadWriteOnce volume
   selector:
     matchLabels: {app: gitea}
