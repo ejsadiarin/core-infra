@@ -260,14 +260,14 @@ paused() { [ "$(kubectl -n flux-system get kustomization apps -o jsonpath='{.spe
 if ! done_ 4; then
   stage 4 "Flux, with the apps paused"
   if [ "$MODE" = real ]; then path=clusters/homelab; else path=clusters/drill; fi
-  if [ "$BOOTSTRAP" = yes ]; then
-  kubectl create namespace flux-system --dry-run=client -o yaml | kubectl apply --server-side -f - >/dev/null
-  printf '%s\n' "$AGE_KEY" | kubectl -n flux-system create secret generic sops-age --from-file=age.agekey=/dev/stdin --dry-run=client -o yaml |
-    kubectl apply --server-side -f - >/dev/null
   # flux suspend, never kubectl patch: Flux undoes kubectl's edits (guide 4.6). It exits 0 even when "apps"
   # does not exist yet, so look at the result, not at the exit code.
   ( trap - ERR EXIT; until paused; do flux suspend kustomization apps >/dev/null 2>&1 || true; sleep 1; done ) & BG+=($!)
-  GITHUB_TOKEN=$GITHUB_TOKEN flux bootstrap github --owner=ejsadiarin --repository=core-infra --personal --branch=main --path=$path 2>&1 | grep -E '✔|✗|error' || true
+  if [ "$BOOTSTRAP" = yes ]; then
+    kubectl create namespace flux-system --dry-run=client -o yaml | kubectl apply --server-side -f - >/dev/null
+    printf '%s\n' "$AGE_KEY" | kubectl -n flux-system create secret generic sops-age --from-file=age.agekey=/dev/stdin --dry-run=client -o yaml |
+      kubectl apply --server-side -f - >/dev/null
+    GITHUB_TOKEN=$GITHUB_TOKEN flux bootstrap github --owner=ejsadiarin --repository=core-infra --personal --branch=main --path=$path 2>&1 | grep -E '✔|✗|error' || true
   fi
   for _ in $(seq 60); do if paused; then break; fi; sleep 2; done
   paused || stop "the apps are NOT paused: run  KUBECONFIG=$KUBECONFIG flux suspend kustomization apps"
