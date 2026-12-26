@@ -10,10 +10,11 @@ the Docker Compose services that haven't moved to it yet.
 | CORE ([coregateway](https://github.com/ejsadiarin/coregateway) and its services) and its database | Cluster | `core.lab.ejsadiarin.com` |
 | ntfy | Cluster | `ntfy.lab.ejsadiarin.com` |
 | Immich | Cluster, its photos on `sirius` | `immich.lab.ejsadiarin.com` |
-| Gitea | The cluster, `apps/gitea` | `gitea.lab.ejsadiarin.com`; SSH: `gitea-ssh.lab.ejsadiarin.com` |
+| Gitea | Cluster | `gitea.lab.ejsadiarin.com`; SSH: `gitea-ssh.lab.ejsadiarin.com` |
 | Glance, BentoPDF, behind Traefik | Compose on `homelab`, until each moves | `*.local.ejsadiarin.com` |
 
-Every address is on the tailnet only. The nodes are `sirius` (k3s server, i5,
+Every address is on the tailnet only. A Cloudflare Tunnel is ready for an app that
+should be public; none is today ([how to publish one](docs/homelab-k3s.md#148-publishing-another-app)). The nodes are `sirius` (k3s server, i5,
 16 GB) and `homelab` (agent, N100, 12 GB). How far the move is:
 ["Order of work"](docs/homelab-k3s.md#order-of-work).
 
@@ -109,6 +110,74 @@ It should end with `applied revision main@sha1:<your commit>`.
 This doesn't pick up new CORE code by itself: the cluster runs the image tags
 written in `apps/coregateway/`. Change the tag and push first.
 `kubectl rollout restart` only restarts the version already running.
+
+## Backup and restore
+
+**Backups run by themselves every night, to Backblaze B2.** A failure reaches the
+phone through ntfy. No message means everything is fresh.
+
+| What | How | When |
+|---|---|---|
+| Databases: CORE, Immich, Gitea | CloudNativePG | All the time, plus a full copy each night |
+| Volumes: ntfy, Gitea's files, CORE's dumps | Longhorn | 02:30 |
+| Photos and videos | restic, from `sirius` | 03:00 |
+| Settings of what is still on Compose | restic, from `homelab` | 03:20 |
+| The vault | restic, from `sirius` | 03:40 |
+| **Check that all of it is fresh** | `backup-check`, on `sirius` | 06:00 |
+| Everything else: manifests, settings, secrets (encrypted) | This repository | Every push |
+
+Not backed up yet: the images in CORE's Feed. Cloudflare R2 has the only copy.
+
+### Back up now
+
+Before anything risky, on `orion`:
+
+```sh
+scripts/,backup-now                 # everything, files included
+scripts/,backup-now --no-restic     # databases and volumes only: quicker
+scripts/,backup-now --check         # start nothing: is every cluster backup fresh?
+```
+
+### Restore
+
+On `orion`. It asks for the secrets first, then runs by itself, and checks the
+result at the end. If it stops, it says why; run the same command to continue.
+
+```sh
+scripts/restore/homelab-restore --mode drill              # practice, on the laptop "drill"
+scripts/restore/homelab-restore --mode real               # a disaster: a new, empty sirius
+scripts/restore/homelab-restore --mode drill --teardown   # remove the practice cluster
+```
+
+**Have ready**, from the password manager:
+
+1. the restic repository, access key ID, secret access key and password;
+2. the cluster age key: it opens every other secret in this repository;
+3. a new GitHub token: `core-infra` only, Administration and Contents, read and write.
+
+Also the target's `sudo` password and, for a drill, the passphrase of its 1 TB disk.
+
+**Real mode has never been run**, and a few steps in it are by hand. Read
+[section 7](docs/homelab-backup-restore.md#7-automation) first.
+
+### Is it all there?
+
+```sh
+scripts/restore/homelab-verify --mode real --no-photos    # production, read-only, under a minute
+scripts/restore/homelab-verify --mode real                # and every photo: about an hour
+```
+
+### More
+
+| For | Go to |
+|---|---|
+| The whole guide: what, where, how long it is kept | [`homelab-backup-restore.md`](docs/homelab-backup-restore.md) |
+| Restoring by hand, stage by stage | [Section 4](docs/homelab-backup-restore.md#4-path-a-rebuild-from-git) |
+| Only `sirius` died, or only `homelab` | [Section 5](docs/homelab-backup-restore.md#5-path-b-sirius-lost-homelab-alive), [section 6](docs/homelab-backup-restore.md#6-homelab-lost) |
+| Something fails | [Troubleshooting](docs/homelab-backup-restore.md#9-troubleshooting) |
+| When we last practised, and how it went | [Run log](docs/homelab-backup-restore.md#run-log) |
+| Only Immich | [`immich-k3s-backup-restore.md`](docs/immich-k3s-backup-restore.md) |
+| The scripts | [`restore/`](scripts/restore), [`backup-check/`](scripts/backup-check), [`,backup-now`](scripts/,backup-now) |
 
 ## Layout
 
