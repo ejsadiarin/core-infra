@@ -10,7 +10,8 @@ the Docker Compose services that haven't moved to it yet.
 | CORE ([coregateway](https://github.com/ejsadiarin/coregateway) and its services) and its database | Cluster | `core.lab.ejsadiarin.com` |
 | ntfy | Cluster | `ntfy.lab.ejsadiarin.com` |
 | Immich | Cluster, its photos on `sirius` | `immich.lab.ejsadiarin.com` |
-| Gitea, Glance, BentoPDF, behind Traefik | Compose on `homelab`, until each moves | `*.local.ejsadiarin.com` |
+| Gitea | The cluster, `apps/gitea` | `gitea.lab.ejsadiarin.com`; SSH: `gitea-ssh.lab.ejsadiarin.com` |
+| Glance, BentoPDF, behind Traefik | Compose on `homelab`, until each moves | `*.local.ejsadiarin.com` |
 
 Every address is on the tailnet only. The nodes are `sirius` (k3s server, i5,
 16 GB) and `homelab` (agent, N100, 12 GB). How far the move is:

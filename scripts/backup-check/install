@@ -12,7 +12,11 @@ case $(hostname) in
     [ -s /etc/backup-check/env ] || { echo "STOP: no /etc/backup-check/env: see homelab-backup-restore.md 2.3"; exit 1; }
     grep -q '^RESTIC_ENV=' /etc/backup-check/env || echo "RESTIC_ENV=$E" >> /etc/backup-check/env
     jobs=(backup-check backup-photos backup-vault) ;;
-  homelab) jobs=(backup-gitea) ;;
+  homelab)
+    jobs=(backup-settings)
+    # Gitea is on the cluster since 2026-12-26: its old job goes
+    systemctl disable -q --now backup-gitea.timer 2>/dev/null || true
+    rm -f /usr/local/bin/backup-gitea /etc/systemd/system/backup-gitea.service /etc/systemd/system/backup-gitea.timer ;;
   *) echo "STOP: run on sirius or homelab"; exit 1 ;;
 esac
 install -m 755 "${jobs[@]}" backup-alert /usr/local/bin/

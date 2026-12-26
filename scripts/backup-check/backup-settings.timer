@@ -1,5 +1,5 @@
 [Unit]
-Description=Nightly gitea backup at 03:20
+Description=Nightly settings backup at 03:20
 
 [Timer]
 OnCalendar=*-*-* 03:20:00

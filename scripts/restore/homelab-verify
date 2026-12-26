@@ -28,9 +28,9 @@ platform() {
   bad=$( { kubectl get nodes -o json | jq -r '.items[] | select(any(.status.conditions[]; .type=="Ready" and .status=="True") | not) | "node \(.metadata.name)"'
     kubectl get kustomizations.kustomize.toolkit.fluxcd.io,helmreleases.helm.toolkit.fluxcd.io -A -o json |
       jq -r '.items[] | select(.spec.suspend == true or (any(.status.conditions[]?; .type=="Ready" and .status=="True") | not)) | "\(.kind) \(.metadata.name)"'
-    kubectl get deploy -n coregateway -o json | jq -r '.items[] | select((.status.availableReplicas // 0) < .spec.replicas) | "deploy \(.metadata.name)"'
-    kubectl get deploy -n immich -o json | jq -r '.items[] | select((.status.availableReplicas // 0) < .spec.replicas) | "deploy \(.metadata.name)"'
-    kubectl get deploy -n ntfy -o json | jq -r '.items[] | select((.status.availableReplicas // 0) < .spec.replicas) | "deploy \(.metadata.name)"'; } | paste -sd, -)
+    for ns in coregateway immich ntfy gitea; do
+      kubectl get deploy -n $ns -o json | jq -r '.items[] | select((.status.availableReplicas // 0) < .spec.replicas) | "deploy \(.metadata.name)"'
+    done; } | paste -sd, -)
   if [ -z "$bad" ]; then pass "1 platform: nodes, Flux and every app ready"; else fail "1 platform: not ready: $bad"; fi
 }
 
@@ -101,7 +101,17 @@ services() {
   c=$(get core.lab.ejsadiarin.com / -o /dev/null -w '%{http_code}');  [ "$c" = 200 ] || bad="$bad core=$c"
   c=$(get immich.lab.ejsadiarin.com /api/server/ping);                [[ $c == *pong* ]] || bad="$bad immich"
   c=$(get ntfy.lab.ejsadiarin.com /v1/health);                        [[ $c == *'"healthy":true'* ]] || bad="$bad ntfy"
-  if [ -z "$bad" ]; then pass "8 services: CORE, Immich and ntfy answer. Log in yourself: that is the rest of this check"; else fail "8 services:$bad"; fi
+  c=$(get gitea.lab.ejsadiarin.com /api/healthz);                     [[ $c == *'"status": "pass"'* ]] || bad="$bad gitea"
+  if [ -z "$bad" ]; then pass "8 services: CORE, Immich, ntfy and Gitea answer. Log in yourself: that is the rest of this check"; else fail "8 services:$bad"; fi
+}
+
+gitea() {     # its database (from B2) and its files (from Longhorn) come back separately: they must agree
+  local db disk bad
+  db=$(again kubectl -n gitea exec "$(primary gitea gitea-db)" -c postgres -- psql -d gitea -At -c "select lower(owner_name)||'/'||lower(name)||'.git' from repository" | LC_ALL=C sort) || db=
+  disk=$(again kubectl -n gitea exec deploy/gitea -- sh -c 'cd /data/git/repositories && ls -d */*.git' | LC_ALL=C sort) || disk=
+  bad=$(again kubectl -n gitea exec deploy/gitea -- su git -c 'cd /data/git/repositories && for r in */*.git; do git -C "$r" fsck --connectivity-only >/dev/null 2>&1 || echo x; done; echo done') || bad=
+  if [ -n "$db" ] && [ "$db" = "$disk" ] && [ "$bad" = done ]; then pass "9 Gitea: $(wc -l <<<"$db") repositories in the database and on disk, every one whole"
+  else fail "9 Gitea: $(grep -c . <<<"$db") repositories in the database, $(grep -c . <<<"$disk") on disk, $(grep -c x <<<"$bad") damaged"; fi
 }
 
 isolation() {   # a drill only: rule 3 of the guide
@@ -150,7 +160,7 @@ X
 
 check_api
 echo "== homelab-verify, mode $MODE, $(date '+%F %T')"
-platform; coredb; fresh; immichdb; vault; volumes; services
+platform; coredb; fresh; immichdb; vault; volumes; services; gitea
 if [ "$MODE" = drill ]; then isolation; fi
 photos
 echo; echo "$FAILS failed, $NOT not checked"

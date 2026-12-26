@@ -77,7 +77,7 @@ that can destroy data starts with a hostname guard. **Agents: read
 | Feed attachments | Images and videos in coreban's Feed | **None yet**: R2 holds the only copy ([`coreban-attachments.md`](https://github.com/ejsadiarin/coregateway/blob/main/docs/deploy/coreban-attachments.md) section 10) | – | – | – | Everything in the bucket |
 | Immich library, on `sirius` | Every file | restic (`backup-photos`, 2.5) | The restic bucket | 03:00 | Until pruned | A day (the phone keeps new photos) |
 | Vault, on `sirius` | `~/vault` | restic (`backup-vault`, 2.5) | The restic bucket | 03:40 | Until pruned | A day; Syncthing's other copies hold less |
-| Gitea, and Compose settings, on `homelab` | Gitea's export; settings files | restic (`backup-gitea`, 2.5) | The restic bucket | 03:20 | Until pruned | A day |
+| Compose settings, on `homelab` | Settings files of Traefik, Glance and BentoPDF, and the old Compose files | restic (`backup-settings`, 2.5) | The restic bucket | 03:20 | Until pruned | A day |
 | Cluster state | Every Kubernetes object | k3s etcd snapshots | `…/etcd` | Every 6 h | 7 days | 6 hours; used by path B only |
 
 Not restored, because they rebuild themselves: Grafana's volume (backed
@@ -88,7 +88,8 @@ images.
 
 The two database rows give `coredb` and Immich's database two independent
 copies, made by different tools, in different buckets. Section 3 uses that:
-a restore passes only when the two agree. `gitea-db` has only the first.
+a restore passes only when the two agree. `gitea-db` has only the first; its
+check is that it agrees with Gitea's files (check 9).
 
 ### 1.2 Why these tools, and not Velero
 
@@ -198,7 +199,7 @@ writes, so it changes neither (4.1).
 **Verify**, after switching each database:
 
 ```sh
-grep -A2 'bootstrap:' apps/coregateway/coredb.yaml apps/immich/database.yaml apps/gitea/gitea.yaml   # all: recovery
+grep -A2 'bootstrap:' apps/coregateway/coredb.yaml apps/immich/database.yaml apps/gitea/database.yaml   # all: recovery
 flux get kustomization apps                         # Ready: the change was accepted and ignored
 ```
 
@@ -216,7 +217,7 @@ shows the server unreachable.
 | CloudNativePG | For `coredb`, Immich and `gitea-db`: no `Backup` in phase `completed` newer than 26 hours, or the cluster's `ContinuousArchiving` condition is not `True` |
 | Longhorn volumes | Any volume's newest backup is older than 26 hours (`kubectl -n longhorn-system get backups.longhorn.io`) |
 | Longhorn system | No `SystemBackup` in state `Ready` newer than 26 hours |
-| restic | The newest snapshot of any 2.5 job (`photos`, `vault`, `gitea`, `settings`) is older than 26 hours |
+| restic | The newest snapshot of any 2.5 job (`photos`, `vault`, `settings`) is older than 26 hours |
 | restic data | Sundays only: `restic check --read-data-subset=5%` fails |
 
 It lives in `core-infra/scripts/backup-check`: the script, its unit and
@@ -309,7 +310,7 @@ prints one pass/fail list. Run it on the laptop before anything risky:
 |---|---|
 | Databases | A CloudNativePG base backup of every `Cluster` |
 | Volumes | Longhorn's `nightly-b2`, a check that every volume has a new backup, then `nightly-system` |
-| Host files | The three jobs of 2.5 over SSH: photos and vault on `sirius`, Gitea on `homelab` |
+| Host files | The three jobs of 2.5 over SSH: photos and vault on `sirius`, settings on `homelab` |
 | etcd | Only its age: k3s snapshots it every 6 hours |
 
 Each run counts towards what Longhorn keeps (14 volume and 7 system backups),
@@ -317,7 +318,7 @@ so every extra run shortens that history by a night. It is not a restore
 script: that is section 7's `homelab-restore`, written after the first full
 drill.
 
-### 2.5 Files, every night: photos, vault, Gitea
+### 2.5 Files, every night: photos, vault, settings
 
 Three restic jobs, each a script with a systemd timer on the machine that holds
 the files. They don't need the cluster, so they also run while it is down.
@@ -325,11 +326,11 @@ the files. They don't need the cluster, so they also run while it is down.
 | Time | Script | On | What | restic tag |
 |---|---|---|---|---|
 | 03:00 | `backup-photos` | `sirius` | The Immich library, with the database dump Immich made at 02:00 | `photos` |
-| 03:20 | `backup-gitea` | `homelab` | Gitea's own export as `gitea-dump.tar`; the settings of the services still on Compose, and Gitea's SSH host keys | `gitea`, `settings` |
+| 03:20 | `backup-settings` | `homelab` | The settings of the services still on Compose, and the old Compose files of what moved | `settings` |
 | 03:40 | `backup-vault` | `sirius` | `~/vault`, without Syncthing's old versions | `vault` |
 
 Each one then proves its snapshot: nothing on disk is missing from it, and
-random files (for Gitea, the whole export) come back from B2 intact. They print
+random files (for the settings, every file) come back from B2 intact. They print
 totals, never the name of a file in the vault. By hand: run the script by its name.
 
 A failure is reported twice:
@@ -355,8 +356,11 @@ sudo bash ~/backup-install/install                       # on sirius, and on hom
 ```sh
 sudo systemctl start backup-vault.service; journalctl -u backup-vault -n 8 -o cat   # BACKUP OK; the same for each job
 sudo systemctl start backup-alert@test.service           # the phone: "test failed on <machine>"
-sudo systemctl start backup-check.service; journalctl -u backup-check -n 17 -o cat  # sirius: four "restic, …" lines, all fresh
+sudo systemctl start backup-check.service; journalctl -u backup-check -n 17 -o cat  # sirius: three "restic, …" lines, all fresh
 ```
+
+`backup-gitea`, Gitea's own export, ran until Gitea moved to the cluster on
+2026-12-26. Its snapshots stay in the repository, tag `gitea`.
 
 `,backup-homelab`, in the vault, did all of this by hand until 2026-12-25. Its old
 snapshots stay in the repository.
@@ -381,7 +385,8 @@ because a drill has the staging certificate).
 | 6 | The vault | The file count under the restored `~/vault` equals the count in the restic snapshot it came from: `restic --no-lock ls <id> --recursive /home/ejs/vault --json \| jq -r 'select(.type=="file") \| .type' \| wc -l`. Count the folder before `apps` starts: the vault worker adds files |
 | 7 | Longhorn volumes | Every restored volume attached and `Healthy` (or `Degraded` on a one-node drill) |
 | 8 | Services answer | `core.lab.ejsadiarin.com` returns 200, and logging in through `/api/auth/` with the admin account works; Immich `/api/server/ping` answers `pong`; ntfy `/v1/health` is healthy; Gitea `/api/healthz` reports `pass`; coreban's Settings → Vault reports the worker running |
-| 9 | Backups resume (real only) | The section 2.3 check passes the next morning |
+| 9 | Gitea | Its database (from B2) and its files (from Longhorn) name the same repositories, and `git fsck --connectivity-only` passes on each |
+| 10 | Backups resume (real only) | The section 2.3 check passes the next morning |
 
 For checks 2 and 4 a scratch database is not needed: count the rows of each
 `COPY` block in the dump (`pg_restore --data-only -f -` for the gateway's,
@@ -472,8 +477,8 @@ restic --no-lock snapshots --latest 1 --compact      # keep this terminal: stage
 The names are `AWS_…` because the repository is an `s3:` address: with
 `B2_ACCOUNT_ID` and `B2_ACCOUNT_KEY`, restic says `no credentials found`.
 
-**Verify:** the key matches, and restic lists a `photos`, a `vault` and a
-`gitea` snapshot from the last two days.
+**Verify:** the key matches, and restic lists a `photos` and a
+`vault` snapshot from the last two days.
 
 ### 4.3 Stage 1: hosts
 
@@ -900,7 +905,8 @@ Progress, times and logs: `~/.local/state/homelab-restore/<mode>` on the laptop.
 its own parts (the checks above, the etcd settings, the tailnet routes) are
 untested. By hand in real mode, and the script says when: the `k3s.lab` record,
 the next database lineage (2.2), `homelab`'s join, Syncthing and the nightly
-backup jobs. Not covered: Gitea and what still runs on Compose.
+backup jobs. Not covered: what still runs on Compose (Glance, BentoPDF, Traefik).
+Gitea is covered since 2026-12-26.
 
 ---
 

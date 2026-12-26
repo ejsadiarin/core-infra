@@ -90,7 +90,7 @@ if [ -n "${RESTIC_ENV:-}" ]; then
   ru=$(stat -c %U "$RESTIC_ENV")
   restic_as() { runuser -u "$ru" -- env HOME="$(getent passwd "$ru" | cut -d: -f6)" bash -c '. "$1" && shift && exec restic "$@"' _ "$RESTIC_ENV" "$@"; }
   if j=$(restic_as snapshots --no-lock --json 2>/dev/null); then
-    for job in sirius/photos sirius/vault homelab/gitea homelab/settings; do
+    for job in sirius/photos sirius/vault homelab/settings; do
       check_fresh "restic, ${job#*/} on ${job%/*}" "$(jq -r --arg h "${job%/*}" --arg t "${job#*/}" \
         '[.[] | select(.hostname == $h and (.tags // [] | index($t))) | .time] | max // empty' <<<"$j")" "$MAX_H"
     done

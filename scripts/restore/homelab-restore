@@ -114,7 +114,7 @@ else
   [ "$(dig +short k3s.lab.ejsadiarin.com @1.1.1.1)" = "$TS_IP" ] || stop "in Cloudflare, point the A record k3s.lab at $TS_IP (DNS only), then run this again: Cilium needs the name"
   H=${HOMELAB_IP:-$("${SSH[@]}" homelab 'ip -j -4 route get 1.1.1.1' 2>/dev/null | jq -r '.[0].prefsrc' || true)}
   if [ -n "$H" ]; then NODE_IPS=$NODE_IPS,$H; else say "homelab does not answer: add its address to /etc/k3s-lan-guard.nft on sirius before it joins"; fi
-  for f in apps/coregateway/coredb.yaml apps/immich/database.yaml; do     # guide 2.2: write to a new lineage
+  for f in apps/coregateway/coredb.yaml apps/immich/database.yaml apps/gitea/database.yaml; do     # guide 2.2: write to a new lineage
     read -r from to <<<"$(grep -oP 'serverName: \K\S+' "$f" | paste -sd' ')"
     [ "$from" != "$to" ] || done_ 6 || stop "$f still archives into the lineage it recovers from ($from). Change the last serverName, under plugins, to the next one (such as ${from%-g[0-9]*}-g2), push, and run this again: guide 2.2"
   done
@@ -306,7 +306,7 @@ if ! done_ 5; then
   done
   [ -n "$SB" ] || stop "Longhorn sees no system backup in B2"
   say "system backup of ${SB#* }"
-  for ns in coregateway ntfy immich; do kubectl create namespace $ns --dry-run=client -o yaml | kubectl apply --server-side -f - >/dev/null; done
+  for ns in coregateway ntfy immich gitea; do kubectl create namespace $ns --dry-run=client -o yaml | kubectl apply --server-side -f - >/dev/null; done
   if [ "$MODE" = drill ]; then         # the restored set brings production's jobs: they would write to its store
     ( trap - ERR EXIT; while :; do lh delete recurringjobs.longhorn.io --all --ignore-not-found >/dev/null 2>&1 || true; sleep 2; done ) & JOBS=$!; BG+=("$JOBS")
   fi
@@ -336,7 +336,7 @@ Y
   fi
   newest=$(lh get backupvolumes.longhorn.io -o json | jq -c '[.items[] | {key: .spec.volumeName, value: .status.lastBackupName}] | from_entries')
   lh get volumes.longhorn.io -o json | jq -r --argjson n "$newest" '.items[] | ("backup=" + ($n[.metadata.name] // "?")) as $b | "  \(.status.kubernetesStatus.pvcName): \(if ((.spec.fromBackup // "") | contains($b)) then "its newest backup" else "an OLDER backup: guide section 9" end)"'
-  for c in ntfy/ntfy-data coregateway/coregateway-backups; do
+  for c in ntfy/ntfy-data coregateway/coregateway-backups gitea/gitea-data; do
     [ "$(kubectl -n ${c%/*} get pvc ${c#*/} -o jsonpath='{.status.phase}')" = Bound ] || stop "$c is not Bound"
   done
   finish 5
@@ -376,9 +376,9 @@ if ! done_ 6; then
     [ "$a/$b" = OPEN/closed ] || stop "the block on outgoing traffic is not proven (default: $a, immich: $b): the apps stay paused"
     say "outgoing traffic is blocked for the apps"
   fi
-  rm -f "${STATE:?}/recovery" "${STATE:?}/recovery-coredb.log" "${STATE:?}/recovery-immich-database.log"
+  rm -f "${STATE:?}/recovery" "${STATE:?}/recovery-coredb.log" "${STATE:?}/recovery-immich-database.log" "${STATE:?}/recovery-gitea-db.log"
   # The recovery pods and their logs disappear: keep the logs while they run. They answer pass bar check 3.
-  for x in coregateway/coredb immich/immich-database; do
+  for x in coregateway/coredb immich/immich-database gitea/gitea-db; do
     ( trap - ERR EXIT; set +e; ns=${x%/*}; c=${x#*/}
       for _ in $(seq 900); do
         p=$(kubectl -n "$ns" get pods -o name 2>/dev/null | grep "/$c-1-full-recovery" | tail -1)
@@ -390,7 +390,7 @@ if ! done_ 6; then
       done ) & BG+=("$!")
   done
   flux resume kustomization apps --timeout=10m || true
-  for x in coregateway/coredb immich/immich-database; do
+  for x in coregateway/coredb immich/immich-database gitea/gitea-db; do
     ok=
     for _ in $(seq 360); do
       if [ "$(kubectl -n ${x%/*} get clusters.postgresql.cnpg.io ${x#*/} -o jsonpath='{.status.phase}' 2>/dev/null || true)" = "Cluster in healthy state" ]; then ok=1; break; fi; sleep 5
@@ -402,7 +402,7 @@ if ! done_ 6; then
   last=$(grep -ohP 'last completed transaction was at log time \K[0-9-]+ [0-9:.]+[+-][0-9:]+' "$STATE/recovery-coredb.log" 2>/dev/null | tail -1) || last=
   if [ -n "$last" ]; then echo "$ENDED $(date -d "$last" +%s)" > "$STATE/recovery"; say "coredb's last recovered change: $last"; else say "coredb's recovery end time was not caught (check 3)"; fi
   # Pods that crashed while the databases recovered wait up to 5 minutes before they try again.
-  for ns in coregateway immich ntfy; do kubectl -n $ns wait deploy --all --for=condition=Available --timeout=20m; done
+  for ns in coregateway immich ntfy gitea; do kubectl -n $ns wait deploy --all --for=condition=Available --timeout=20m; done
   finish 6
 fi
 

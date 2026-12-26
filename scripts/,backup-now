@@ -10,7 +10,7 @@
 #   databases    a CloudNativePG base backup of every Cluster
 #   volumes      Longhorn's nightly-b2, then nightly-system (in that order: a
 #                system backup points at the newest volume backups it finds)
-#   host files   backup-photos and backup-vault on sirius, backup-gitea on homelab
+#   host files   backup-photos and backup-vault on sirius, backup-settings on homelab
 # etcd is only checked: k3s snapshots it every 6 hours by itself.
 #
 # A run counts towards what Longhorn keeps (14 volume, 7 system backups), so
@@ -97,7 +97,7 @@ if [ "$check" = 0 ]; then
   for p in "${pids[@]}"; do wait "$p" || failed=1; done
 
   if [ "$restic" = 1 ]; then
-    for j in sirius/backup-photos sirius/backup-vault homelab/backup-gitea; do
+    for j in sirius/backup-photos sirius/backup-vault homelab/backup-settings; do
       say "started: ${j#*/} on ${j%/*}"
       if ssh "${j%/*}" "/usr/local/bin/${j#*/}" </dev/null; then pass "${j#*/} on ${j%/*}"
       else bad "${j#*/} on ${j%/*}"; failed=1; fi

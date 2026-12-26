@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+# Back up the settings of the services still on Compose, from homelab to B2 with
+# restic: Traefik, Glance, BentoPDF, and the old Compose files of what moved to the
+# cluster. Runs on homelab as ejs: every night from backup-settings.timer, or by
+# hand. Goes away when Compose is empty (homelab-k3s.md 16.5).
+#
+# Then it proves the snapshot: every file is in it, and comes back from B2 the same.
+set -uo pipefail; umask 077
+S=/home/ejs/services
+ENV=${RESTIC_ENV:-$S/restic/restic-env}
+stop() { echo "STOP: $*"; exit 1; }
+
+[ "$(hostname)" = homelab ] || stop "run this on homelab"
+for c in restic jq; do command -v "$c" >/dev/null || stop "$c is not installed"; done
+[ -r "$ENV" ] || stop "no $ENV: restore it from the off-site store"
+set -a; . "$ENV"; set +a
+for v in RESTIC_REPOSITORY RESTIC_PASSWORD_FILE AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY; do
+  [ -n "${!v:-}" ] || stop "$v is not set in $ENV"
+done
+[ -s "$RESTIC_PASSWORD_FILE" ] || stop "the restic password file is missing or empty"
+
+what=("$S"/{traefik,glance,bentopdf,ntfy} "$S"/gitea/docker-compose.yml "$S"/immich/{.env,docker-compose.yml})
+restic backup --quiet --retry-lock 15m --host homelab --tag settings "${what[@]}" || stop "the backup failed"
+id=$(restic snapshots --no-lock --json --host homelab --tag settings --latest 1 | jq -r 'max_by(.time).id // empty')
+[ -n "$id" ] || stop "no snapshot found"
+
+T=$(mktemp -d); trap 'rm -rf "${T:?}"' EXIT
+restic restore --no-lock --quiet "$id" --target "$T" >/dev/null || stop "the snapshot does not come back from B2"
+n=$(find "${what[@]}" -type f | wc -l)
+bad=$(find "${what[@]}" -type f -print0 | while IFS= read -r -d '' f; do cmp -s "$f" "$T$f" || echo x; done | wc -l)
+echo "read back from B2, ${id:0:8}: $n files, $bad missing or different"
+if [ "$n" -gt 0 ] && [ "$bad" = 0 ]; then echo "BACKUP OK: ${id:0:8}"; else echo "BACKUP NOT PROVEN: see above"; exit 1; fi

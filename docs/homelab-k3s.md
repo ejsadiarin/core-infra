@@ -3683,6 +3683,15 @@ In the browser, merge two small PDFs.
 
 ### 16.4 Gitea
 
+**Done 2026-12-26.** What runs is in [`apps/gitea`](../apps/gitea). It differs
+from the manifests below in two ways. The database is on `local-path-retain`, on
+`sirius`, **not on Longhorn**: a Longhorn system restore would bring back the claim
+`gitea-db-1`, and the new database could not create its own. And its password is
+in Git, encrypted (`gitea-db-owner`), because a recovery needs a known one. The
+files were copied by a pod on `homelab` that mounted the old folder read-only,
+and compared one by one: 2,470 files, 111 tables, 6 repositories, all the same.
+The old containers are stopped with restart `no`, and their data stays until 16.5.
+
 Today: `gitea/gitea:1.23.4` with its own `postgres:14` (`gitea-db`), at
 `gitea.local.ejsadiarin.com`, and SSH on `homelab`'s port 2221. On
 2026-12-13, `~/services/gitea/data` held 3.5 GB (repositories, `app.ini`,
