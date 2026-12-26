@@ -120,9 +120,16 @@ else
   done
 fi
 
-sudo_ready
 if [ "$MODE" = drill ]; then WANT_VAULT=yes; else WANT_VAULT=no; fi
-if ! done_ 2; then
+FILES_THERE=no                                # finished in an earlier run, and still mounted
+if done_ 1 && on "grep -q ' DONE\$' /run/homelab-restore/status" 2>/dev/null; then
+  if [ "$MODE" = real ] || [ "$LIBRARY" = sample ] || on 'mountpoint -q ~/services/immich && mountpoint -q ~/vault'; then FILES_THERE=yes; fi
+fi
+BOOTSTRAP=yes
+if done_ 3 && ! done_ 4 && kubectl -n flux-system get secret sops-age flux-system >/dev/null 2>&1 &&
+   [ "$(kubectl -n flux-system get gitrepository flux-system -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null)" = True ]; then BOOTSTRAP=no; fi
+if ! done_ 1 || ! done_ 3 || { ! done_ 2 && [ $FILES_THERE = no ]; } || { [ "$MODE" = real ] && ! done_ 7; }; then sudo_ready; fi
+if ! done_ 2 && [ $FILES_THERE = no ]; then
   if [ "$MODE" = drill ] && [ "$LIBRARY" = all ] && ! on 'test -e /dev/mapper/bigdisk'; then ask DISK_PASS "passphrase of drill's 1 TB disk"; fi
   if ! on 'systemctl is-active -q homelab-restore-files'; then
     if [ "$WANT_VAULT" = yes ]; then confirm yes "The vault, the journal included, will be restored onto drill. Only totals are shown."; fi
@@ -136,7 +143,7 @@ if ! done_ 2; then
     say "restic repository found"
   fi
 fi
-if ! done_ 4; then
+if ! done_ 3 && [ "$MODE" = real ] || { ! done_ 4 && [ "$BOOTSTRAP" = yes ]; }; then
   ask AGE_KEY "Cluster age key (AGE-SECRET-KEY-1...)"
   [ "$(printf '%s\n' "$AGE_KEY" | age-keygen -y 2>/dev/null || true)" = "$(grep -o 'age1[0-9a-z]*' .sops.yaml | head -1)" ] || stop "that is not the cluster age key"
   say "age key matches"
@@ -156,7 +163,7 @@ if ! done_ 1; then
 fi
 
 # --- 2. Files, started now, waited for before stage 6 ------------------------------------------------------
-if ! done_ 2; then
+if ! done_ 2 && [ $FILES_THERE = no ]; then
   stage 2 "photos and vault, in the background"
   NEED_MOUNT=no
   if [ "$MODE" = drill ] && [ "$LIBRARY" = all ]; then DISK=/dev/sda1; NEED_MOUNT=yes; as_root drill-disk.sh DISK DISK_PASS; fi
@@ -217,8 +224,11 @@ etcd-s3-secret-key: $(jq -r .AWS_SECRET_ACCESS_KEY <<<"$s")"; unset s
   retry helm upgrade --install cilium cilium --repo https://helm.cilium.io --version "$CILIUM" -n kube-system \
     -f infrastructure/controllers/cilium/values.yaml "${set[@]}" >/dev/null
   for w in ds/cilium ds/cilium-envoy deploy/cilium-operator; do kubectl -n kube-system rollout status "$w" --timeout=10m; done
+  # One replica on one node, as clusters/drill says. A second one could never start, and after 10 minutes
+  # Kubernetes marks the Deployment as failed: Flux then gives up on the release.
+  set=(); if [ "$MODE" = drill ]; then set=(--set replicaCount=1); fi
   retry helm upgrade --install coredns coredns --repo https://coredns.github.io/helm --version "$COREDNS" -n kube-system \
-    -f infrastructure/controllers/coredns/values.yaml >/dev/null
+    -f infrastructure/controllers/coredns/values.yaml "${set[@]}" >/dev/null
   kubectl wait --for=condition=Ready node/sirius --timeout=5m
   sel=$(kubectl -n kube-system exec ds/cilium -c cilium-agent -- cilium-dbg shell -- db/show devices | awk -v n="$NIC" '$1=="tailscale0" || $1==n' | grep -c ' true ') || sel=0
   [ "$sel" = 2 ] || stop "Cilium selected $sel of 2 network cards"
@@ -238,18 +248,27 @@ etcd-s3-secret-key: $(jq -r .AWS_SECRET_ACCESS_KEY <<<"$s")"; unset s
   finish 3
 fi
 check_api
+if [ "$MODE" = real ] && ! done_ 4 && [ "$(kubectl get nodes --no-headers | grep -c ' Ready ')" -lt 2 ]; then
+  confirm joined "homelab must join before Flux starts: CoreDNS and coredb want two nodes, and Flux waits for them.
+On homelab: homelab-k3s.md section 6 (its token: sudo cat /var/lib/rancher/k3s/server/token on sirius).
+With one server only: set replicaCount: 1 in infrastructure/controllers/coredns/values.yaml and instances: 1
+in apps/coregateway/coredb.yaml, and push, before you go on."
+fi
 
 # --- 4. Flux ---------------------------------------------------------------------------------------------
 paused() { [ "$(kubectl -n flux-system get kustomization apps -o jsonpath='{.spec.suspend}' 2>/dev/null || true)" = true ]; }
 if ! done_ 4; then
   stage 4 "Flux, with the apps paused"
   if [ "$MODE" = real ]; then path=clusters/homelab; else path=clusters/drill; fi
+  if [ "$BOOTSTRAP" = yes ]; then
   kubectl create namespace flux-system --dry-run=client -o yaml | kubectl apply --server-side -f - >/dev/null
   printf '%s\n' "$AGE_KEY" | kubectl -n flux-system create secret generic sops-age --from-file=age.agekey=/dev/stdin --dry-run=client -o yaml |
     kubectl apply --server-side -f - >/dev/null
-  # flux suspend, never kubectl patch: Flux undoes kubectl's edits (guide 4.6)
-  ( trap - ERR EXIT; until flux suspend kustomization apps >/dev/null 2>&1; do sleep 1; done ) & BG+=($!)
+  # flux suspend, never kubectl patch: Flux undoes kubectl's edits (guide 4.6). It exits 0 even when "apps"
+  # does not exist yet, so look at the result, not at the exit code.
+  ( trap - ERR EXIT; until paused; do flux suspend kustomization apps >/dev/null 2>&1 || true; sleep 1; done ) & BG+=($!)
   GITHUB_TOKEN=$GITHUB_TOKEN flux bootstrap github --owner=ejsadiarin --repository=core-infra --personal --branch=main --path=$path 2>&1 | grep -E '✔|✗|error' || true
+  fi
   for _ in $(seq 60); do if paused; then break; fi; sleep 2; done
   paused || stop "the apps are NOT paused: run  KUBECONFIG=$KUBECONFIG flux suspend kustomization apps"
   say "apps paused. Waiting for the platform"
@@ -257,6 +276,12 @@ if ! done_ 4; then
   for i in $(seq 100); do
     c=$(ready infra-controllers); g=$(ready infra-configs)
     if [ "$c$g" = TrueTrue ]; then break; fi
+    # A release that failed once is not tried again by Flux. Ask for it, a few times at most.
+    if [ $((i % 6)) = 0 ] && [ $i -le 24 ]; then
+      kubectl get helmreleases.helm.toolkit.fluxcd.io -A -o json | jq -r '.items[] | select(any(.status.conditions[]?; .type=="Stalled" and .status=="True")) | "\(.metadata.namespace) \(.metadata.name)"' > "$STATE/stalled"
+      while read -r ns n <&3; do say "trying $n again"; flux reconcile helmrelease -n "$ns" "$n" --force --timeout=3m >/dev/null 2>&1 || true; done 3< "$STATE/stalled"
+      if [ -s "$STATE/stalled" ]; then flux reconcile kustomization infra-controllers --timeout=5m >/dev/null 2>&1 || true; fi
+    fi
     if [ $((i % 4)) = 0 ]; then say "controllers ${c:-waiting}, configs ${g:-waiting}"; fi; sleep 15
   done
   [ "$c$g" = TrueTrue ] || stop "the platform is not ready: flux get kustomizations; flux get helmreleases -A"
@@ -398,7 +423,7 @@ if [ "$MODE" = real ]; then cat <<'X'
 
 Left to do by hand (guide 4.10):
   1. The new server token into the password manager:  ssh -t sirius sudo cat /var/lib/rancher/k3s/server/token
-  2. homelab joins as an agent (homelab-k3s.md 6), and advertises the same routes (13.2)
+  2. homelab advertises the same routes (homelab-k3s.md 13.2)
   3. The nightly file backups on sirius and homelab: scripts/backup-check/install (guide 2.5)
   4. Tomorrow: the 06:00 backup check passes. Then the databases' read side to the new lineage (2.2)
   5. Delete the GitHub token, and the old deploy key if GitHub lists two

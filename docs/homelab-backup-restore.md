@@ -564,6 +564,13 @@ node. In real mode, first point the `k3s.lab` `A` record at the new
 `<SIRIUS_TS_IP>`: Cilium reaches the API by that name. Store the new server
 token in the off-site store as soon as section 4 prints it.
 
+**Two CoreDNS replicas need two nodes.** With one node the second never
+starts, after 10 minutes Kubernetes marks the Deployment as failed, and Flux
+may then give up on the release and hold everything back. So a drill installs
+CoreDNS with `--set replicaCount=1`, and in real mode `homelab` joins **before**
+stage 4. With one server only, set `replicaCount: 1` for CoreDNS and
+`instances: 1` for `coredb` in Git first.
+
 **Verify:** the Verify blocks of sections 4, 5 and 6 (a drill skips the second
 CoreDNS replica and section 6).
 
@@ -597,6 +604,9 @@ set, at its next refresh: within 10 minutes, or at the next push to `main`. On
 2026-12-26 that started the apps before their volumes were back, and ntfy and
 the gateway got new, empty ones. A drill follows the same `main` as
 production, so every push reaches it too, unless `apps` is suspended.
+
+Check the result (`flux get kustomization apps`): `flux suspend` exits `0` even
+when `apps` does not exist yet.
 
 Those new monitoring claims are expected: the restore skips them and they
 start empty. Any other Longhorn claim here was created too early.
@@ -889,7 +899,7 @@ Progress, times and logs: `~/.local/state/homelab-restore/<mode>` on the laptop.
 **Real mode has never run.** It shares the code of drill mode for stages 1 to 6;
 its own parts (the checks above, the etcd settings, the tailnet routes) are
 untested. By hand in real mode, and the script says when: the `k3s.lab` record,
-the next database lineage (2.2), Syncthing, `homelab`'s join and the nightly
+the next database lineage (2.2), `homelab`'s join, Syncthing and the nightly
 backup jobs. Not covered: Gitea and what still runs on Compose.
 
 ---

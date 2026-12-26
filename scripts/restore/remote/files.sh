@@ -11,7 +11,7 @@ rm -rf $D; install -d -m 755 $D; umask 077
 for v in RESTIC_REPOSITORY RESTIC_PASSWORD AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY; do printf 'export %s=%q\n' "$v" "${!v}"; done > $D/env
 printf '%s=%q\n' WANT_VAULT "$WANT_VAULT" LIBRARY "$LIBRARY" YEAR "$YEAR" >> $D/env
 cat > $D/job <<'X'
-D=/run/homelab-restore; . $D/env; rm -f $D/env; export RESTIC_CACHE_DIR=/root/.cache/restic HOME=/root
+umask 077; D=/run/homelab-restore; . $D/env; rm -f $D/env; export RESTIC_CACHE_DIR=/root/.cache/restic HOME=/root
 : > $D/status; chmod 644 $D/status
 st() { echo "$(date +%FT%T) $*" >> $D/status; }
 r() { restic --no-lock "$@"; }                # reads only: never backup, forget or prune
