@@ -258,6 +258,18 @@ in apps/coregateway/coredb.yaml, and push, before you go on."
 fi
 
 # --- 4. Flux ---------------------------------------------------------------------------------------------
+# A release that failed for good is not tried again by Flux: ask for it. False when there is none.
+retry_stalled() {
+  local ns n
+  kubectl get helmreleases.helm.toolkit.fluxcd.io -A -o json 2>/dev/null | jq -r '.items[] | select(any(.status.conditions[]?; .type=="Stalled" and .status=="True")) | "\(.metadata.namespace) \(.metadata.name)"' > "$STATE/stalled" || return 1
+  [ -s "$STATE/stalled" ] || return 1
+  while read -r ns n <&3; do say "trying $n again"; flux reconcile helmrelease -n "$ns" "$n" --force --timeout=3m >/dev/null 2>&1 || true; done 3< "$STATE/stalled"
+}
+# What Flux does not report as ready, by name. Empty: all of it is.
+not_ready() {
+  kubectl get kustomizations.kustomize.toolkit.fluxcd.io,helmreleases.helm.toolkit.fluxcd.io -A -o json 2>/dev/null |
+    jq -r '[.items[] | select(any(.status.conditions[]?; .type=="Ready" and .status=="True") | not) | .metadata.name] | join(" ")' || echo "no answer"
+}
 paused() { [ "$(kubectl -n flux-system get kustomization apps -o jsonpath='{.spec.suspend}' 2>/dev/null || true)" = true ]; }
 if ! done_ 4; then
   stage 4 "Flux, with the apps paused"
@@ -278,12 +290,7 @@ if ! done_ 4; then
   for i in $(seq 100); do
     c=$(ready infra-controllers); g=$(ready infra-configs)
     if [ "$c$g" = TrueTrue ]; then break; fi
-    # A release that failed once is not tried again by Flux. Ask for it, a few times at most.
-    if [ $((i % 6)) = 0 ] && [ $i -le 24 ]; then
-      kubectl get helmreleases.helm.toolkit.fluxcd.io -A -o json | jq -r '.items[] | select(any(.status.conditions[]?; .type=="Stalled" and .status=="True")) | "\(.metadata.namespace) \(.metadata.name)"' > "$STATE/stalled"
-      while read -r ns n <&3; do say "trying $n again"; flux reconcile helmrelease -n "$ns" "$n" --force --timeout=3m >/dev/null 2>&1 || true; done 3< "$STATE/stalled"
-      if [ -s "$STATE/stalled" ]; then flux reconcile kustomization infra-controllers --timeout=5m >/dev/null 2>&1 || true; fi
-    fi
+    if [ $((i % 6)) = 0 ] && [ $i -le 24 ] && retry_stalled; then flux reconcile kustomization infra-controllers --timeout=5m >/dev/null 2>&1 || true; fi
     if [ $((i % 4)) = 0 ]; then say "controllers ${c:-waiting}, configs ${g:-waiting}"; fi; sleep 15
   done
   [ "$c$g" = TrueTrue ] || stop "the platform is not ready: flux get kustomizations; flux get helmreleases -A"
@@ -403,6 +410,12 @@ if ! done_ 6; then
   if [ -n "$last" ]; then echo "$ENDED $(date -d "$last" +%s)" > "$STATE/recovery"; say "coredb's last recovered change: $last"; else say "coredb's recovery end time was not caught (check 3)"; fi
   # Pods that crashed while the databases recovered wait up to 5 minutes before they try again.
   for ns in coregateway immich ntfy gitea; do kubectl -n $ns wait deploy --all --for=condition=Available --timeout=20m; done
+  # Running is not enough: Flux must say so too, or a failed install stays failed.
+  for i in $(seq 80); do
+    x=$(not_ready); if [ -z "$x" ]; then break; fi
+    if [ $((i % 4)) = 0 ]; then say "Flux is not done with: $x"; retry_stalled || true; fi; sleep 15
+  done
+  [ -z "$x" ] || stop "Flux does not report these as ready: $x"
   finish 6
 fi
 
