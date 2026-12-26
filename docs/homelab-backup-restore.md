@@ -375,13 +375,17 @@ because a drill has the staging certificate).
 |---|---|---|
 | 1 | Platform | Every node `Ready`; `flux get kustomizations` and `flux get helmreleases -A` all `Ready` |
 | 2 | `coredb` recovered | The `coredb` cluster has a ready primary. Load the newest gateway `pg_dump` (in the restored `coregateway-backups` volume) into a scratch database on the same cluster: every table's row count in `coredb` is at least the scratch copy's, minus 1 % (rows deleted since the dump). Drop the scratch database |
-| 3 | `coredb` fresh | The recovery ended within 15 minutes of the loss (real), or of the newest WAL in B2 (drill): the `recovery` log line in the first instance |
+| 3 | `coredb` fresh | The recovery ended within 15 minutes of the loss (real), or of the newest WAL in B2 (drill): the `recovery` log line in the first instance. The recovery pod and its log are gone within hours: read it straight after stage 6 |
 | 4 | Immich's database | The same check against the newest nightly dump in `library/backups`, for the asset, album and face tables |
 | 5 | Immich's library | Every original matches its stored SHA-1 ([`immich-k3s-backup-restore.md`](./immich-k3s-backup-restore.md) section 8.2). In a sample drill, every restored original does |
-| 6 | The vault | The file count under the restored `~/vault` equals the count in the restic snapshot it came from (`restic ls <id> /home/ejs/vault \| wc -l`, file lines only) |
+| 6 | The vault | The file count under the restored `~/vault` equals the count in the restic snapshot it came from: `restic --no-lock ls <id> --recursive /home/ejs/vault --json \| jq -r 'select(.type=="file") \| .type' \| wc -l`. Count the folder before `apps` starts: the vault worker adds files |
 | 7 | Longhorn volumes | Every restored volume attached and `Healthy` (or `Degraded` on a one-node drill) |
 | 8 | Services answer | `core.lab.ejsadiarin.com` returns 200, and logging in through `/api/auth/` with the admin account works; Immich `/api/server/ping` answers `pong`; ntfy `/v1/health` is healthy; Gitea `/api/healthz` reports `pass`; coreban's Settings → Vault reports the worker running |
 | 9 | Backups resume (real only) | The section 2.3 check passes the next morning |
+
+For checks 2 and 4 a scratch database is not needed: count the rows of each
+`COPY` block in the dump (`pg_restore --data-only -f -` for the gateway's,
+`gunzip` for Immich's) and compare them with the live tables' counts.
 
 Two independent copies of each database must agree (checks 2 and 4). That
 catches the failure that matters most: a restore that "works" but brings
@@ -496,6 +500,35 @@ SNAP=$(snap photos)
 sudo -E restic restore "$SNAP" --target / --include /home/ejs/services/immich --verify   # real, and full drills
 ```
 
+restic prints a file's name when something fails, so send the vault restore's
+output to a private file, and show only its exit code and `Summary` line.
+
+If a photo backup ran after the snapshot you restored, fetch only what is new
+before stage 6, so the files match the newer database (20 seconds on
+2026-12-26):
+
+```sh
+sudo -E restic --no-lock restore <newest photos id> --target / --include /home/ejs/services/immich --overwrite if-changed
+```
+
+**All of the library on the drill laptop** needs its 1 TB disk: the system disk
+is too small. The disk is encrypted and the owner's; the owner unlocks it, and
+nothing on it outside `restore-drill` is touched. Bind mounts put it at the
+paths the apps expect:
+
+```sh
+[ "$(hostname)" = drill ] || echo "STOP: this is not drill"
+sudo cryptsetup open /dev/sda1 bigdisk && sudo mount /dev/mapper/bigdisk /mnt/bigdisk
+sudo mkdir -p /mnt/bigdisk/restore-drill/{immich,vault} && sudo chown -R ejs:ejs /mnt/bigdisk/restore-drill
+mkdir -p ~/services/immich ~/vault
+sudo mount --bind /mnt/bigdisk/restore-drill/immich ~/services/immich
+sudo mount --bind /mnt/bigdisk/restore-drill/vault ~/vault && chmod 750 ~/vault
+findmnt -o TARGET,SOURCE | grep -c 'bigdisk'          # 3, before any restore
+```
+
+A reboot locks the disk again: mount all three before restoring or starting
+anything.
+
 Sample drill instead of the whole library: restore the six `.immich` markers,
 `backups/`, and one year of originals:
 
@@ -547,7 +580,7 @@ printf '%s\n' "$K" | kubectl -n flux-system create secret generic sops-age --fro
 printf 'GitHub token: '; read -rs GITHUB_TOKEN; echo; export GITHUB_TOKEN
 flux bootstrap github --owner=ejsadiarin --repository=core-infra --personal \
   --branch=main --path=clusters/homelab                      # drill: clusters/drill
-flux suspend kustomization apps
+flux suspend kustomization apps                              # never kubectl patch: see below
 unset GITHUB_TOKEN                                           # delete it on GitHub too
 ```
 
@@ -557,6 +590,12 @@ unset GITHUB_TOKEN                                           # delete it on GitH
 flux get kustomizations                     # infra-controllers, infra-configs Ready; apps suspended
 kubectl get pvc -A                          # only victoria-metrics-k8s-stack's, in monitoring
 ```
+
+**Pause with `flux suspend` only.** Flux removes what `kubectl patch` or `edit`
+set, at its next refresh: within 10 minutes, or at the next push to `main`. On
+2026-12-26 that started the apps before their volumes were back, and ntfy and
+the gateway got new, empty ones. A drill follows the same `main` as
+production, so every push reaches it too, unless `apps` is suspended.
 
 Those new monitoring claims are expected: the restore skips them and they
 start empty. Any other Longhorn claim here was created too early.
@@ -672,6 +711,21 @@ Run the whole pass bar (section 3).
    `k3s-lan-guard.service` is one, so move it aside first and put it back
    afterwards (the next drill reuses it). Keep the uninstaller's output on
    screen, and check by the paths, not by its exit code:
+
+   **If the 1 TB disk was used (4.4), stop k3s and unmount it first.** The
+   `rm -rf` below would otherwise delete through the bind mounts, and the pods
+   keep the disk busy until k3s is stopped:
+
+   ```sh
+   [ "$(hostname)" = drill ] || echo "STOP: this is not drill"
+   sudo /usr/local/bin/k3s-killall.sh
+   sudo umount /home/ejs/services/immich /home/ejs/vault
+   sudo umount /mnt/bigdisk && sudo cryptsetup close bigdisk
+   findmnt | grep -c bigdisk; ls /dev/mapper      # 0, and only "control": go on only then
+   ```
+
+   The restored photos and journal stay on the encrypted disk, in
+   `restore-drill`, until the owner deletes them.
 
    ```sh
    [ "$(hostname)" = drill ] || echo "STOP: this is not drill"
@@ -878,6 +932,9 @@ of work steps 4 and 8).
 | A restored volume holds older data than its newest backup | The system backup was made before that backup: the restore uses the backups that were newest then (4.7) | Delete the restored claim, PV and Longhorn volume (never a `Backup`), then restore a newer system backup, or that one volume from its backup in the UI |
 | `k3s-uninstall.sh` exits `0` but k3s's files stay | Another `k3s*.service` exists (the LAN guard), so it printed "skipping uninstall" and quit | 4.10: move the guard unit aside first, or finish by hand as 4.10 says |
 | A drill's Cilium cannot reach the API, or pods have no internet | Cilium was given `k3s.lab` or production's `devices` | 4.1, "API address" and "Network card": `clusters/drill` sets both; the manual install needs the same two `--set`s |
+| `apps` starts before stage 5: ntfy waits for `user.db`, `/backups` is empty | The pause was lost (4.6), so the apps made new volumes | `flux suspend kustomization apps`; check that both volumes are empty and have no `spec.fromBackup`; scale `ntfy` and `coregateway-api` to 0; delete the two claims, PVs and Longhorn volumes (never a `Backup`); run 4.7. The databases can stay: they recover from B2 by themselves |
+| A drill's Settings → Vault says the worker isn't running | R2 is blocked in a drill, and the worker waits for each attachment (coregateway#249) | Nothing: check that its pod is `Running` |
+| restic: `no credentials found` | `B2_ACCOUNT_*` set, but the repository is an `s3:` address | Set `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` (4.2) |
 | PVC restore fails: namespace not found | The namespace did not exist before `SystemRestore` | 4.7 creates them; restore again |
 | A HelmRelease fails with "exists and cannot be imported" on a PVC | A chart's own claim (Grafana, ML cache) came back without Helm's ownership | That data rebuilds itself: delete the claim and reconcile the release |
 | A database recovery fails: "Expected empty archive" | The write side's lineage already has files | 4.8: move the write side to the next lineage. In a drill, `plugins` was not removed |
@@ -894,3 +951,4 @@ of work steps 4 and 8).
 | Date | Mode | Path | Result | Time | Notes |
 |---|---|---|---|---|---|
 | 2026-12-22/23 | drill (platform: section 8, first row) | A, stages 0, 1, 3–5 | **PASS** | Stage 0 19:25, stage 1 19:33, stage 3 01:20 (k3s, Cilium, CoreDNS, connectivity test: about 30 min of work; the rest was waiting), stage 4 about 01:30, stage 5 01:56; second restore 02:17 | Spare laptop `drill`, Ubuntu 26.04, dual-boot, on Wi-Fi (`wlp2s0`). Connectivity 80/80. Flux `clusters/drill`: 0 `RecurringJob`s, no `cloudflared`, staging certificate. First restore (system backup of 2026-12-22 03:15) gave the `probe` backup of 2026-12-20: a system restore uses the volume backups newest *when the system backup was made* (4.7 corrected). A fresh `test-b2` (02:06) and system backup (02:10) restored the marker written 2026-12-22T09:09:15Z intact. Found and fixed: Cilium's `devices` and API name do not fit a drill (4.1); `allow-recurring-job-while-volume-detached` was off, so idle volumes were never backed up (build guide 10.2); deleting a `Backup` on a drill deletes it in B2 (rule 3) |
+| 2026-12-25/26 | drill (full, **all** of the library) | A, stages 0–6 and 8 | **PASS**, check 3 not measured | Vault 7 min (6.4 GB). Photos 3 h 34 min (213 GB, 46 min of it `--verify`), on Wi-Fi. Cilium and CoreDNS 1 min, connectivity test about 13 min, stage 4 6 min, stage 5 4 min, databases 4 min (alongside stage 6), SHA-1 of every original 51 min | Paused overnight after stage 3. `coredb`: 50 tables, 3,042 rows in the dump, 3,051 restored, none behind. Immich: 89 tables, 589,980 rows in both. Originals: 52,996 of 52,996 match. Vault: 4,522 files in both. Connectivity 80/80. The owner logged in to CORE and Immich. Nothing left the cluster, and no backup was written. Check 3: the rows newer than the 02:00 dump came back, but the recovery's log was gone before its end time was read. Found and fixed: restic's variable names (4.2); the pause (4.6: `apps` started early once, and its two empty volumes were replaced); unmounting before teardown (4.10); check 6's command. Not tested, by design: a second node, backups starting again, names and the tunnel. Gitea is not on the cluster yet |
