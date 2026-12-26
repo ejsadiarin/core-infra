@@ -110,7 +110,7 @@ gitea() {     # its database (from B2) and its files (from Longhorn) come back s
   db=$(again kubectl -n gitea exec "$(primary gitea gitea-db)" -c postgres -- psql -d gitea -At -c "select lower(owner_name)||'/'||lower(name)||'.git' from repository" | LC_ALL=C sort) || db=
   disk=$(again kubectl -n gitea exec deploy/gitea -- sh -c 'cd /data/git/repositories && ls -d */*.git' | LC_ALL=C sort) || disk=
   bad=$(again kubectl -n gitea exec deploy/gitea -- su git -c 'cd /data/git/repositories && for r in */*.git; do git -C "$r" fsck --connectivity-only >/dev/null 2>&1 || echo x; done; echo done') || bad=
-  if [ -n "$db" ] && [ "$db" = "$disk" ] && [ "$bad" = done ]; then pass "9 Gitea: $(wc -l <<<"$db") repositories in the database and on disk, every one whole"
+  if [ -n "$db" ] && [ "$db" = "$disk" ] && [ "$bad" = "done" ]; then pass "9 Gitea: $(wc -l <<<"$db") repositories in the database and on disk, every one whole"
   else fail "9 Gitea: $(grep -c . <<<"$db") repositories in the database, $(grep -c . <<<"$disk") on disk, $(grep -c x <<<"$bad") damaged"; fi
 }
 

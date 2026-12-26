@@ -31,11 +31,19 @@ spec:
     size: 2Gi
   affinity:
     nodeSelector: {kubernetes.io/hostname: sirius}
-  bootstrap:
-    initdb:                          # becomes `recovery` after the first backup in B2
+  bootstrap:                         # read only when the cluster is created: a rebuild recovers from B2
+    recovery:
+      source: origin
       database: gitea
       owner: gitea
       secret: {name: gitea-db-owner}
+  externalClusters:
+    - name: origin
+      plugin:
+        name: barman-cloud.cloudnative-pg.io
+        parameters:
+          barmanObjectName: gitea-b2
+          serverName: gitea-db       # the lineage to read from
   plugins:
     - name: barman-cloud.cloudnative-pg.io
       isWALArchiver: true

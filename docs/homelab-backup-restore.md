@@ -196,6 +196,10 @@ So a **real** path A restore first moves the write side to the next
 lineage, and afterwards the read side follows (4.8 and 4.10). A drill never
 writes, so it changes neither (4.1).
 
+`kubectl apply --dry-run=server` rejects this change ("Only one bootstrap method"),
+because it keeps the old `initdb`. Flux replaces it. Test it the way Flux applies:
+add `--server-side --field-manager=kustomize-controller --force-conflicts`.
+
 **Verify**, after switching each database:
 
 ```sh
