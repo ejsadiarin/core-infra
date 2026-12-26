@@ -16,6 +16,10 @@ metadata:
   namespace: immich
 spec:
   interval: 30m
+  # In a restore Immich waits for its database to come back from B2. Helm's usual
+  # 5 minutes are not enough, and Flux would then give up on the release.
+  timeout: 30m
+  install: {strategy: {name: RetryOnFailure, retryInterval: 2m}}
   chartRef: {kind: OCIRepository, name: immich}
   values:
     controllers:                         # applied to every Immich component
