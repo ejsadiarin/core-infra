@@ -11,7 +11,10 @@ case $(hostname) in
   sirius)
     [ -s /etc/backup-check/env ] || { echo "STOP: no /etc/backup-check/env: see homelab-backup-restore.md 2.3"; exit 1; }
     grep -q '^RESTIC_ENV=' /etc/backup-check/env || echo "RESTIC_ENV=$E" >> /etc/backup-check/env
-    jobs=(backup-check backup-photos backup-vault) ;;
+    jobs=(backup-check backup-photos backup-vault)
+    # The others must not wait for the Feed's token. Until it is there, backup-check reports the Feed
+    if command -v rclone >/dev/null && [ -s /home/ejs/services/restic/feed-r2-env ]; then jobs+=(backup-feed)
+    else echo "SKIPPED backup-feed: it needs rclone and its R2 token (homelab-backup-restore.md 2.6)"; fi ;;
   homelab)
     jobs=(backup-settings)
     # Gitea is on the cluster since 2026-12-26: its old job goes

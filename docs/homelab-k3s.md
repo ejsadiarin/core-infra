@@ -4385,7 +4385,7 @@ worth bringing back: they watch the cluster from outside it.
 | Immich database | CloudNativePG + Barman Cloud plugin | `…/cnpg/immich` | Continuous WAL, daily base |
 | Immich media | restic, `backup-photos` on `sirius` ([`homelab-backup-restore.md`](./homelab-backup-restore.md) section 2.5) | Existing restic bucket | 03:00 |
 | `~/vault` | Syncthing copies on the laptop, the phone and `homelab` (receive-only, 90 days of versions); restic, `backup-vault` on `sirius` | Those devices; the restic bucket | Syncthing continuous; restic at 03:40 |
-| coreban attachments | None yet: R2 holds the only copy | R2 `coreban-attachments` | [`coreban-attachments.md`](https://github.com/ejsadiarin/coregateway/blob/main/docs/deploy/coreban-attachments.md) section 10 |
+| coreban attachments | rclone from R2 to `sirius`, then restic: `backup-feed` ([`homelab-backup-restore.md`](./homelab-backup-restore.md) section 2.6) | The restic bucket | 04:00 |
 | `coredb` | CloudNativePG + Barman Cloud plugin, as for Immich (on Neon: Neon's own history); plus the gateway's own `pg_dump`, last three kept ([`coredb-backup-restore.md`](https://github.com/ejsadiarin/coregateway/blob/main/docs/deploy/coredb-backup-restore.md)) | `…/cnpg/coredb`; PVC `coregateway-backups`, so also in Longhorn's B2 backup | Continuous WAL, daily base; `pg_dump` nightly 02:00 Asia/Manila, and **Back up now** |
 | Gitea | Repositories: Longhorn `nightly-b2` (`gitea-data`). Database: CloudNativePG + Barman Cloud plugin (section 16.4) | `…/longhorn`; `…/cnpg/gitea` | Nightly; continuous WAL, daily base |
 | Keys that unlock everything | The off-site store (section 2) | Off every node | On change |
@@ -4407,9 +4407,9 @@ about the Feed (2026-12-23). None blocks the migration:
    target list (for example one from 2024 with only `~/wizardry`) are
    pruned by the same rule, so look at `restic snapshots` once before the
    first run.
-3. **The Feed's images and videos have no backup.** R2 holds the only copy. A
-   nightly copy to B2 closes it, after the migration:
-   [`coreban-attachments.md`](https://github.com/ejsadiarin/coregateway/blob/main/docs/deploy/coreban-attachments.md) section 10.
+3. **The Feed's images and videos had no backup.** Closed on 2026-12-27:
+   `backup-feed` ([`homelab-backup-restore.md`](./homelab-backup-restore.md)
+   section 2.6).
 
 **In the off-site store (section 2), or nothing above can be restored:**
 

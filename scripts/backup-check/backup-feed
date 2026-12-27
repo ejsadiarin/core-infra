@@ -1,0 +1,98 @@
+#!/usr/bin/env bash
+# Back up the images and videos of CORE's Feed: Cloudflare R2 -> a folder on
+# sirius (rclone) -> B2 (restic, encrypted there), then prove it.
+# Runs on sirius as ejs: every night from backup-feed.timer, or by hand.
+#
+#   backup-feed                     copy, back up, then check
+#   backup-feed --check             only check the newest snapshot
+#   backup-feed --accept-deletions  also when more than half of the files are gone from R2
+#
+# R2 is only ever read, with a token that cannot write. The folder follows R2,
+# deletions included; what was deleted stays in the older snapshots.
+# The check: the folder equals R2 (checksums), every file is in the snapshot,
+# and 20 random files come back from B2 intact. Prints totals, never a file's name.
+set -uo pipefail; umask 077
+D=${FEED_DIR:-/home/ejs/services/coreban-attachments}
+ENV=${RESTIC_ENV:-/home/ejs/services/restic/restic-env}
+R2ENV=${FEED_R2_ENV:-/home/ejs/services/restic/feed-r2-env}
+stop() { echo "STOP: $*"; exit 1; }
+
+mode=${1:-}
+case $mode in ''|--check|--accept-deletions) ;; *) stop "unknown option $mode" ;; esac
+[ "$(hostname)" = sirius ] || stop "run this on sirius"
+for c in restic rclone jq; do command -v "$c" >/dev/null || stop "$c is not installed"; done
+[ -r "$ENV" ] || stop "no $ENV: restore it from the off-site store"
+[ -r "$R2ENV" ] || stop "no $R2ENV: make a read-only R2 token (homelab-backup-restore.md 2.6)"
+set -a; . "$ENV"; set +a
+. "$R2ENV"
+for v in RESTIC_REPOSITORY RESTIC_PASSWORD_FILE AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY; do
+  [ -n "${!v:-}" ] || stop "$v is not set in $ENV"
+done
+for v in R2_ENDPOINT R2_BUCKET R2_ACCESS_KEY_ID R2_SECRET_ACCESS_KEY; do
+  [ -n "${!v:-}" ] || stop "$v is not set in $R2ENV"
+done
+[ -s "$RESTIC_PASSWORD_FILE" ] || stop "the restic password file is missing or empty"
+T=$(mktemp -d) || stop "no temporary folder"; trap 'rm -rf "$T"' EXIT
+
+# rclone takes the remote "r2" from these, so the token is in no command line
+export RCLONE_CONFIG=/dev/null RCLONE_CONFIG_R2_TYPE=s3 RCLONE_CONFIG_R2_PROVIDER=Cloudflare \
+  RCLONE_CONFIG_R2_ENV_AUTH=false RCLONE_CONFIG_R2_REGION=auto RCLONE_CONFIG_R2_ENDPOINT="$R2_ENDPOINT" \
+  RCLONE_CONFIG_R2_ACCESS_KEY_ID="$R2_ACCESS_KEY_ID" RCLONE_CONFIG_R2_SECRET_ACCESS_KEY="$R2_SECRET_ACCESS_KEY"
+# When R2 does not answer: give up within minutes, so that the alert goes out
+export RCLONE_CONTIMEOUT=20s RCLONE_TIMEOUT=2m RCLONE_RETRIES=2 RCLONE_LOW_LEVEL_RETRIES=3
+r2="r2:$R2_BUCKET"
+on_disk() { find "$D" -type f -printf . | wc -c; }
+
+if [ "$mode" != --check ]; then
+  mkdir -p "$D" || stop "cannot make $D"
+  # The first listing also proves the token and the address, before anything local changes
+  n=$(rclone lsf -R --files-only "$r2" 2>"$T/err" | wc -l) ||
+    stop "cannot list R2 ($(wc -l <"$T/err") error lines): the token, the address or the bucket is wrong"
+  had=$(on_disk)
+  echo "files in R2: $n, in the folder before: $had"
+  [ "$n" -gt 0 ] || [ "$mode" = --accept-deletions ] || stop "R2 lists no files at all: nothing copied"
+  [ $((n * 2)) -ge "$had" ] || [ "$mode" = --accept-deletions ] ||
+    stop "more than half of the files are gone from R2: nothing copied. If you deleted them: backup-feed --accept-deletions"
+
+  # A file can arrive or go between the copy and the comparison: try again then
+  # with a full copy, which also repairs a damaged file that has no checksum in R2
+  same=0; how=--checksum
+  for try in 1 2 3; do
+    [ "$try" = 1 ] || { sleep "${FEED_RETRY_WAIT:-20}"; how=--ignore-times; }
+    rclone sync "$how" "$r2" "$D" 2>"$T/err" || continue
+    rclone check "$r2" "$D" 2>"$T/err" || continue
+    # No checksum in R2 (a file uploaded in parts): compare the contents instead
+    if grep -q 'hashes could not be checked' "$T/err"; then
+      rclone check --download "$r2" "$D" 2>"$T/err" || continue
+    fi
+    same=1; break
+  done
+  [ "$same" = 1 ] || stop "the folder does not equal R2 after 3 tries ($(wc -l <"$T/err") error lines not shown)"
+  echo "the folder equals R2: $(on_disk) files, $(du -sh --apparent-size "$D" | cut -f1)"
+
+  restic backup --quiet --retry-lock 15m --host sirius --tag feed "$D" >/dev/null 2>"$T/err" ||
+    stop "restic backup failed ($?), $(wc -l <"$T/err") error lines not shown"
+fi
+
+[ -d "$D" ] || stop "no $D: run backup-feed first"
+id=$(restic snapshots --no-lock --json --host sirius --tag feed --latest 1 2>/dev/null | jq -r 'last | .id // empty')
+[ -n "$id" ] || stop "no snapshot found"
+at=$(restic snapshots --no-lock --json "$id" 2>/dev/null | jq -r '.[0].time')
+echo "snapshot under test: ${id:0:8}, ${at:0:19}"
+
+restic ls --no-lock --json "$id" 2>/dev/null | jq -r 'select(.type == "file") | "\(.size) \(.path)"' | LC_ALL=C sort >"$T/snap"
+find "$D" -type f -printf '%s %p\n' | LC_ALL=C sort >"$T/disk"
+echo "files in the snapshot: $(wc -l <"$T/snap")"
+missing=$(LC_ALL=C comm -13 "$T/snap" "$T/disk" | wc -l)
+echo "files in the folder that are not in the snapshot: $missing"
+
+ok=0; bad=0
+while IFS= read -r -d '' f; do
+  got=$(restic dump --no-lock "$id" "$f" </dev/null 2>/dev/null | sha256sum)
+  if [ "$got" = "$(sha256sum <"$f")" ]; then ok=$((ok + 1)); else bad=$((bad + 1)); fi
+done < <(find "$D" -type f -print0 | shuf -z -n 20)
+echo "random files fetched back from B2: $ok intact, $bad wrong"
+# An emptied Feed has nothing to fetch back: fine only when it was accepted
+if [ "$missing" = 0 ] && [ "$bad" = 0 ] && { [ "$ok" -gt 0 ] || [ "$mode" = --accept-deletions ]; }; then
+  echo "BACKUP OK: ${id:0:8}"
+else echo "BACKUP NOT PROVEN: see above"; exit 1; fi

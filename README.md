@@ -123,10 +123,9 @@ phone through ntfy. No message means everything is fresh.
 | Photos and videos | restic, from `sirius` | 03:00 |
 | Settings of what is still on Compose | restic, from `homelab` | 03:20 |
 | The vault | restic, from `sirius` | 03:40 |
+| Images and videos in CORE's Feed | rclone from Cloudflare R2 to `sirius`, then restic | 04:00 |
 | **Check that all of it is fresh** | `backup-check`, on `sirius` | 06:00 |
 | Everything else: manifests, settings, secrets (encrypted) | This repository | Every push |
-
-Not backed up yet: the images in CORE's Feed. Cloudflare R2 has the only copy.
 
 ### Back up now
 

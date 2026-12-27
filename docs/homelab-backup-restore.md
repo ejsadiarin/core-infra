@@ -74,7 +74,7 @@ that can destroy data starts with a hostname guard. **Agents: read
 | Databases, second copy | Logical dumps | The gateway's `pg_dump`; Immich's nightly dump | Longhorn volume `coregateway-backups`; `library/backups` | Nightly | 3; 14 | A day |
 | Volumes | Every Longhorn volume (ntfy, gateway dumps, Gitea, Grafana, ML cache) | Longhorn backups | `…/longhorn` | 02:30 | 14 | A day |
 | Volume records | Longhorn's PVs, PVCs, volumes, recurring jobs | Longhorn system backup | `…/longhorn` | 03:15 | 7 | A day |
-| Feed attachments | Images and videos in coreban's Feed | **None yet**: R2 holds the only copy ([`coreban-attachments.md`](https://github.com/ejsadiarin/coregateway/blob/main/docs/deploy/coreban-attachments.md) section 10) | – | – | – | Everything in the bucket |
+| Feed attachments | Images and videos in coreban's Feed | rclone from R2 to `sirius`, then restic (`backup-feed`, 2.6) | The restic bucket | 04:00 | Until pruned | A day |
 | Immich library, on `sirius` | Every file | restic (`backup-photos`, 2.5) | The restic bucket | 03:00 | Until pruned | A day (the phone keeps new photos) |
 | Vault, on `sirius` | `~/vault` | restic (`backup-vault`, 2.5) | The restic bucket | 03:40 | Until pruned | A day; Syncthing's other copies hold less |
 | Compose settings, on `homelab` | Settings files of Traefik, Glance and BentoPDF, and the old Compose files | restic (`backup-settings`, 2.5) | The restic bucket | 03:20 | Until pruned | A day |
@@ -221,7 +221,7 @@ shows the server unreachable.
 | CloudNativePG | For `coredb`, Immich and `gitea-db`: no `Backup` in phase `completed` newer than 26 hours, or the cluster's `ContinuousArchiving` condition is not `True` |
 | Longhorn volumes | Any volume's newest backup is older than 26 hours (`kubectl -n longhorn-system get backups.longhorn.io`) |
 | Longhorn system | No `SystemBackup` in state `Ready` newer than 26 hours |
-| restic | The newest snapshot of any 2.5 job (`photos`, `vault`, `settings`) is older than 26 hours |
+| restic | The newest snapshot of any 2.5 job (`photos`, `vault`, `feed`, `settings`) is older than 26 hours |
 | restic data | Sundays only: `restic check --read-data-subset=5%` fails |
 
 It lives in `core-infra/scripts/backup-check`: the script, its unit and
@@ -314,7 +314,7 @@ prints one pass/fail list. Run it on the laptop before anything risky:
 |---|---|
 | Databases | A CloudNativePG base backup of every `Cluster` |
 | Volumes | Longhorn's `nightly-b2`, a check that every volume has a new backup, then `nightly-system` |
-| Host files | The three jobs of 2.5 over SSH: photos and vault on `sirius`, settings on `homelab` |
+| Host files | The four jobs of 2.5 over SSH: photos, vault and Feed on `sirius`, settings on `homelab` |
 | etcd | Only its age: k3s snapshots it every 6 hours |
 
 Each run counts towards what Longhorn keeps (14 volume and 7 system backups),
@@ -322,9 +322,9 @@ so every extra run shortens that history by a night. It is not a restore
 script: that is section 7's `homelab-restore`, written after the first full
 drill.
 
-### 2.5 Files, every night: photos, vault, settings
+### 2.5 Files, every night: photos, vault, Feed, settings
 
-Three restic jobs, each a script with a systemd timer on the machine that holds
+Four restic jobs, each a script with a systemd timer on the machine that holds
 the files. They don't need the cluster, so they also run while it is down.
 
 | Time | Script | On | What | restic tag |
@@ -332,6 +332,7 @@ the files. They don't need the cluster, so they also run while it is down.
 | 03:00 | `backup-photos` | `sirius` | The Immich library, with the database dump Immich made at 02:00 | `photos` |
 | 03:20 | `backup-settings` | `homelab` | The settings of the services still on Compose, and the old Compose files of what moved | `settings` |
 | 03:40 | `backup-vault` | `sirius` | `~/vault`, without Syncthing's old versions | `vault` |
+| 04:00 | `backup-feed` | `sirius` | The images and videos in CORE's Feed, copied from R2 first (2.6) | `feed` |
 
 Each one then proves its snapshot: nothing on disk is missing from it, and
 random files (for the settings, every file) come back from B2 intact. They print
@@ -360,7 +361,7 @@ sudo bash ~/backup-install/install                       # on sirius, and on hom
 ```sh
 sudo systemctl start backup-vault.service; journalctl -u backup-vault -n 8 -o cat   # BACKUP OK; the same for each job
 sudo systemctl start backup-alert@test.service           # the phone: "test failed on <machine>"
-sudo systemctl start backup-check.service; journalctl -u backup-check -n 17 -o cat  # sirius: three "restic, …" lines, all fresh
+sudo systemctl start backup-check.service; journalctl -u backup-check -n 17 -o cat  # sirius: four "restic, …" lines, all fresh
 ```
 
 `backup-gitea`, Gitea's own export, ran until Gitea moved to the cluster on
@@ -368,6 +369,56 @@ sudo systemctl start backup-check.service; journalctl -u backup-check -n 17 -o c
 
 `,backup-homelab`, in the vault, did all of this by hand until 2026-12-25. Its old
 snapshots stay in the repository.
+
+### 2.6 The Feed's images and videos
+
+They live in Cloudflare R2, not in the cluster. `backup-feed` copies them to
+`~/services/coreban-attachments` on `sirius`, then restic takes that folder to B2:
+
+| | |
+|---|---|
+| R2 token | Its own, **read-only**, on `sirius` only: `~/services/restic/feed-r2-env`, mode `600`. CORE's own token, which can write, stays in the cluster |
+| Deleted in the Feed | Gone from the folder the next night; still in the older snapshots |
+| More than half of the files gone from R2 | It stops and alerts, and copies nothing. If you deleted them yourself: `backup-feed --accept-deletions` |
+| Proof, each night | The folder equals R2; every file is in the snapshot; 20 random files come back from B2 intact |
+
+**Set up**, once, and again after losing `sirius`. The token is not in the
+off-site store: make a new one.
+
+1. Cloudflare → R2 → **Manage API tokens** → **Create API token**: name
+   `feed-backup`, **Object Read only**, **Apply to specific buckets only** →
+   `coreban-attachments`, TTL forever.
+2. On `sirius`; it asks for the three values that page shows, and prints none:
+
+   ```sh
+   sudo apt install rclone
+   bash ~/backup-install/feed-r2-token
+   sudo bash ~/backup-install/install
+   sudo systemctl start backup-feed.service; journalctl -u backup-feed -n 8 -o cat --no-pager   # BACKUP OK
+   ```
+
+**Restore.** Losing the homelab does not touch R2: the restored CORE finds its
+files there, and nothing needs doing. Only when R2 lost files, on `sirius`:
+
+```sh
+set -a; . ~/services/restic/restic-env; set +a
+restic snapshots --host sirius --tag feed                      # pick one from before the loss
+restic restore <id> --target ~/feed-restore --verify
+```
+
+Then make a temporary R2 token with **Object Read & Write** on the bucket, and
+copy back only what R2 lacks (`--ignore-existing`; never `sync`, which deletes):
+
+```sh
+printf 'Endpoint: '; read -r E; printf 'Access key ID: '; read -r K; printf 'Secret access key: '; read -rs S; echo
+export RCLONE_CONFIG_R2_TYPE=s3 RCLONE_CONFIG_R2_PROVIDER=Cloudflare RCLONE_CONFIG_R2_REGION=auto RCLONE_CONFIG_R2_NO_CHECK_BUCKET=true \
+  RCLONE_CONFIG_R2_ENDPOINT="$E" RCLONE_CONFIG_R2_ACCESS_KEY_ID="$K" RCLONE_CONFIG_R2_SECRET_ACCESS_KEY="$S"
+rclone copy --ignore-existing --dry-run ~/feed-restore/home/ejs/services/coreban-attachments r2:coreban-attachments   # then without --dry-run
+```
+
+Open the Feed and look, then delete the temporary token and `~/feed-restore`.
+Files of notes deleted on purpose come back too if the snapshot is older than
+the deletion: they take space, and no note shows them.
 
 ---
 
@@ -715,7 +766,8 @@ Run the whole pass bar (section 3).
    since stage 6. Commit.
 2. The nightly photo backup, the daily check and the failure alert on
    `sirius`: 2.5, one command. It stops if the restic credentials or the ntfy
-   token are not back in place (stage 0). Then 2.5's Verify.
+   token are not back in place (stage 0). The Feed's job is skipped until it has
+   a new R2 token (2.6). Then 2.5's Verify.
 3. The run log.
 
 **drill**, once it passes, or when it is abandoned:
