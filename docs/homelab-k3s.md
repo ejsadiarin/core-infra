@@ -3006,7 +3006,7 @@ Calls that leave the cluster, read from the code on 2026-12-24:
 
 | Service | Calls | Rule |
 |---|---|---|
-| corefinance API and worker | `api.frankfurter.dev`, exchange rates | By name |
+| corefinance API and worker | `api.frankfurter.dev` and `api.coinbase.com`, exchange rates | By name |
 | `coreban-vault-worker` | R2, pages' attachments | By name |
 | `coreban-api` | R2; push services (Google, Mozilla, Apple, Microsoft); Reddit, for link previews; **any public https address, for calendar feeds**; ntfy | Port 443 anywhere except private ranges, plus ntfy's pod |
 | The gateway | Its health checks call every address on the Services page. Only the built-in three exist | Add a rule with any service added there by hand, or it shows as offline |

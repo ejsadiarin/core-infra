@@ -29,7 +29,9 @@ spec:
         - matchLabels: {cnpg.io/poolerName: coredb-pooler-rw}
       toPorts:
         - ports: [{port: "5432", protocol: TCP}]
-    - toFQDNs: [{matchName: "api.frankfurter.dev"}]   # exchange rates
+    - toFQDNs:                                 # exchange rates
+        - matchName: "api.frankfurter.dev"     # the ECB's, for past dates
+        - matchName: "api.coinbase.com"        # live, for today
       toPorts:
         - ports: [{port: "443", protocol: TCP}]
 ---
@@ -57,6 +59,8 @@ spec:
         - matchLabels: {cnpg.io/poolerName: coredb-pooler-rw}
       toPorts:
         - ports: [{port: "5432", protocol: TCP}]
-    - toFQDNs: [{matchName: "api.frankfurter.dev"}]   # exchange rates
+    - toFQDNs:                                 # exchange rates
+        - matchName: "api.frankfurter.dev"     # the ECB's, for past dates
+        - matchName: "api.coinbase.com"        # live, for today
       toPorts:
         - ports: [{port: "443", protocol: TCP}]
