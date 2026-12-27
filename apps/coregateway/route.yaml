@@ -7,6 +7,10 @@ spec:
   parentRefs: [{name: internal, namespace: gateway, sectionName: https}]
   hostnames: [core.lab.ejsadiarin.com]
   rules:
+    - matches:                                  # the journal's attachments, up to 100 MB (coregateway#258)
+        - path: {type: PathPrefix, value: /api/coreban/journal/assets}
+      backendRefs: [{name: coregateway-api, port: 8080}]
+      timeouts: {request: 0s}                   # none: a long video streams for as long as it plays
     - matches:
         - path: {type: PathPrefix, value: /api}
       backendRefs: [{name: coregateway-api, port: 8080}]
