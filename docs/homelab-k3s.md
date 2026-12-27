@@ -40,8 +40,8 @@ of it: it grows the cluster once a third machine, `zolt`, exists.
 | 5 | Syncthing and restic on `sirius` | **Done 2026-12-23**: section 3.2 steps 1 and 2 (its Verify table, first row). Steps 3 and 4 come with step 6, the timer with step 7 | No: `sirius` joins the vault as one more device |
 | 6 | `coredb` into CloudNativePG, then the coregateway stack (vault worker and journal on `sirius`), then ntfy | **CORE moved 2026-12-23**: 15.8 and 15.1–15.6 are done. So are 15.7 (2026-12-24) and 3.2 step 4 (2026-12-25). ntfy (16.1) followed on 2026-12-25: **step 6 is done** | Moves those services and their database: a short CORE outage at the database move; `homelab`'s vault becomes a receive-only copy |
 | 7 | Immich, library copied to `sirius` | **Moved 2026-12-25**, straight to v4.0.1 ([`immich-migration.md`](./immich-migration.md), "What was done"). Left: the Compose copy's removal after two weeks | An hour of Immich downtime |
-| 8 | Glance, BentoPDF, then Gitea | Sections 16.2–16.4 | Each is down for minutes, Gitea for its copy; their `*.local` names stop. Gitea waits for room on `homelab` (Immich's decommission frees it) |
-| 9 | The first full restore drill, then operate | [`homelab-backup-restore.md`](./homelab-backup-restore.md) section 4 in drill mode; then [`immich-k3s-backup-restore.md`](./immich-k3s-backup-restore.md), sections 17 and 19 | No: the drill runs on a separate machine |
+| 8 | Glance, BentoPDF, then Gitea | Sections 16.2–16.4. **Gitea moved 2026-12-26.** Left: Glance and BentoPDF, by the owner | Each is down for minutes; their `*.local` names stop |
+| 9 | The first full restore drill, then operate | **The drill passed 2026-12-26**, by hand and then by `homelab-restore` ([`homelab-backup-restore.md`](./homelab-backup-restore.md), its run log). Left: sections 17 (observability) and 19 (upgrades), not started | No: the drill runs on a separate machine |
 | 10 | Empty `homelab`'s Compose | Section 16.5 | Traefik and every `*.local` name stop; the old copies of the moved data on `homelab` are deleted |
 
 Step 10 ends the migration: every service runs on the two nodes, and
@@ -88,7 +88,8 @@ the cluster with its database, at `https://core.lab.ejsadiarin.com`, on the
 tailnet only. Its Compose containers on `homelab` are stopped and must stay so.
 ntfy followed on 2026-12-25, at `https://ntfy.lab.ejsadiarin.com`.
 Immich moved the same day, to `https://immich.lab.ejsadiarin.com`, with its
-photos on `sirius`. Gitea, Glance, BentoPDF and Traefik are still on Compose. The
+photos on `sirius`. Gitea moved on 2026-12-26. Glance, BentoPDF and Traefik are
+still on Compose, and so is `aurelith`, the owner's game. The
 table below is the state before the build, kept because sections refer to it.
 
 Checked on `homelab` on 2026-12-13, and from the Compose restore drill onto
@@ -3529,60 +3530,68 @@ Keep the rule while it does.
 
 ### 16.2 Glance
 
-Today: `glanceapp/glance` with no tag, at `glance.local.ejsadiarin.com`.
-Its only state is its config, `glance/config/glance.yml` in `core-infra`
-(the `assets` mount is commented out). It keeps nothing else, so the move
-is new pod, then stop the old one.
+A new app is always the same four things, and this one has nothing to copy, so
+it is a good one to do by hand:
 
-**1. Pin the image** to the one running now, on `homelab`:
+| Step | What |
+|---|---|
+| 1 | A folder `apps/<name>/` with the manifests: Namespace, Deployment, Service, `HTTPRoute` |
+| 2 | A `kustomization.yaml` in it that lists them |
+| 3 | The folder's name in `apps/kustomization.yaml`. Without this line, Flux ignores the folder |
+| 4 | Commit and push. Flux reads `main` and applies it within a minute or two |
 
-```sh
-docker image inspect glanceapp/glance --format '{{index .RepoDigests 0}}'   # glanceapp/glance@sha256:…
-```
+DNS, the certificate and the Gateway already cover every `*.lab` name.
 
-Use that digest, or the release tag it matches on Glance's releases page.
+The files below were tested on 2026-12-27: `flux build`, a server dry run, and
+the image run with the same limits. Tag `v0.8.4` is the image Compose runs
+(same digest).
 
-**2. The config.** Copy it to `apps/glance/glance.yml` in `core-infra` and
-change it there; Compose keeps reading the old file until step 4.
-
-- Its links go from `*.local.ejsadiarin.com` to `*.lab.ejsadiarin.com`: nine
-  sites in the `monitor` widget and the Beszel `iframe` (2026-12-13).
-  Portainer, Uptime Kuma, Authentik, Beszel, Vaultwarden and the Traefik
-  dashboard don't run (section "Where things stand"): remove them, or keep
-  them shown as down, as today.
-- The `monitor` widget checks each site from inside the pod. A `*.lab` name
-  works from a pod too (section 13.3), but a check through the Gateway says
-  only that the Gateway answers. Give each site that runs in the cluster a
-  `check-url` with its Service, so the check reaches the app itself:
-
-  ```yaml
-  - title: Immich
-    url: https://immich.lab.ejsadiarin.com
-    check-url: http://immich-server.immich.svc.cluster.local:2283/api/server/ping
-  - title: Gitea
-    url: https://gitea.lab.ejsadiarin.com
-    check-url: http://gitea.gitea.svc.cluster.local:3000/api/healthz
-  - title: ntfy
-    url: https://ntfy.lab.ejsadiarin.com
-    check-url: http://ntfy.ntfy.svc.cluster.local/v1/health
-  ```
-
-- The `server-stats` widget now shows the node the pod is on.
-
-The file holds no secrets (checked 2026-12-13), so a ConfigMap is right.
-If a widget ever needs a token, Glance reads `${NAME}` from its
-environment: put the token in a sops Secret and pass it with `envFrom`.
+**1. The config**, `apps/glance/glance.yml`. This copies the old one, changes the
+monitored sites to those that run here, and drops the Stats page, which showed
+Beszel:
 
 ```sh
-# core-infra
-kubectl create configmap glance -n glance --from-file=glance.yml=apps/glance/glance.yml \
-  --dry-run=client -o yaml > apps/glance/config.yaml
+# orion, in core-infra
+mkdir -p apps/glance
+{ sed -n '1,64p' glance/config/glance.yml
+cat <<'EOF'
+              - title: CORE
+                url: https://core.lab.ejsadiarin.com
+              - title: Immich
+                url: https://immich.lab.ejsadiarin.com
+                icon: di:immich
+              - title: Gitea
+                url: https://gitea.lab.ejsadiarin.com
+                icon: di:gitea
+              - title: Ntfy
+                url: https://ntfy.lab.ejsadiarin.com
+                icon: di:ntfy
+              - title: Hubble
+                url: https://hubble.lab.ejsadiarin.com
+                icon: di:cilium
+
+EOF
+sed -n '102,/^  - name: Stats/p' glance/config/glance.yml | sed '$d'
+} > apps/glance/glance.yml
 ```
 
-Run it again after every change to `glance.yml`; Reloader then rolls the
-pod.
+It holds no secrets. If a widget ever needs a token, put it in a sops Secret and
+pass it with `envFrom`; Glance reads `${NAME}` from its environment.
 
-**3. The workload**, as `apps/glance/glance.yaml`:
+**2. The list**, `apps/glance/kustomization.yaml`:
+
+```yaml
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - glance.yaml
+configMapGenerator:                 # makes a ConfigMap from glance.yml; a changed file restarts the pod
+  - name: glance
+    namespace: glance
+    files: [glance.yml]
+```
+
+**3. The workload**, `apps/glance/glance.yaml`:
 
 ```yaml
 apiVersion: v1
@@ -3595,8 +3604,6 @@ kind: Deployment
 metadata:
   name: glance
   namespace: glance
-  annotations:
-    reloader.stakater.com/auto: "true"      # roll when the ConfigMap changes
 spec:
   replicas: 1
   selector:
@@ -3605,17 +3612,21 @@ spec:
     metadata:
       labels: {app: glance}
     spec:
+      securityContext: {runAsNonRoot: true, runAsUser: 1000, runAsGroup: 1000}
       containers:
         - name: glance
-          image: glanceapp/glance@sha256:<digest from step 1>
-          env:
-            - {name: TZ, value: Asia/Manila}
+          image: glanceapp/glance:v0.8.4
+          env: [{name: TZ, value: Asia/Manila}]
           ports: [{containerPort: 8080}]
           readinessProbe:
             tcpSocket: {port: 8080}
           resources:
             requests: {cpu: 10m, memory: 32Mi}
             limits: {memory: 256Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
           volumeMounts:
             - {name: config, mountPath: /app/config, readOnly: true}
       volumes:
@@ -3629,7 +3640,7 @@ metadata:
   namespace: glance
 spec:
   selector: {app: glance}
-  ports: [{port: 8080, targetPort: 8080}]
+  ports: [{port: 80, targetPort: 8080}]
 ---
 apiVersion: gateway.networking.k8s.io/v1
 kind: HTTPRoute
@@ -3640,50 +3651,109 @@ spec:
   parentRefs: [{name: internal, namespace: gateway, sectionName: https}]
   hostnames: [glance.lab.ejsadiarin.com]
   rules:
-    - backendRefs: [{name: glance, port: 8080}]
+    - backendRefs: [{name: glance, port: 80}]
 ```
 
-**4. Cut over.** Once the Verify below passes, stop the old one:
-`cd ~/services/glance && docker compose stop` on `homelab`. Section 16.5
-removes it.
+**4. Turn it on**: add `  - glance` to `resources` in `apps/kustomization.yaml`.
+
+**5. Test, then push:**
+
+```sh
+flux build kustomization apps --path ./apps --kustomization-file ./clusters/homelab/apps.yaml --dry-run >/dev/null && echo BUILD OK
+kubectl apply --dry-run=client -k apps/glance      # five lines; a server dry run fails until the namespace exists
+git add apps/glance apps/kustomization.yaml && git commit -m "feat(glance): run it on the cluster" && git push
+```
 
 **Verify**
 
 ```sh
-kubectl -n glance get pods                          # 1 Running
-curl -sI https://glance.lab.ejsadiarin.com | head -1   # 200
+flux reconcile kustomization apps --with-source             # don't wait for the next check
+kubectl -n glance get pods                                  # 1/1 Running
+curl -sI https://glance.lab.ejsadiarin.com | head -1        # 200
 ```
 
-In the browser, the monitor widget shows Immich, Gitea (once 16.4 is done)
-and ntfy as up.
+In the browser, the monitor shows all five sites as OK. Then stop the old one,
+on `homelab`: `cd ~/services/glance && docker compose stop`. Section 16.5 removes it.
+
+To change the config later, edit `glance.yml`, commit and push: the ConfigMap
+gets a new name, so the pod restarts by itself. To undo any change, `git revert`
+and push. Removing the line from `apps/kustomization.yaml` removes the app.
 
 ### 16.3 BentoPDF
 
-Today: `ghcr.io/alam00000/bentopdf:latest`, at
-`bentopdf.local.ejsadiarin.com`, port 8080. No volumes and no environment:
-it works on PDFs in the browser, so nothing is copied.
+The same steps. It works on PDFs in the browser: no config, no volume, no
+secrets. The digest is the image Compose runs.
 
-Pin the image the same way as Glance's (on `homelab`,
-`docker image inspect ghcr.io/alam00000/bentopdf:latest --format '{{index .RepoDigests 0}}'`).
-Then `apps/bentopdf/bentopdf.yaml`: the same shape as Glance's manifest with
-these differences:
+`apps/bentopdf/kustomization.yaml`:
 
-- the name `bentopdf` everywhere (namespace, Deployment, Service, route,
-  labels), and the host `bentopdf.lab.ejsadiarin.com`;
-- `image: ghcr.io/alam00000/bentopdf@sha256:<digest>`;
-- no Reloader annotation, no `env`, no volumes.
-
-Then stop the old one: `cd ~/services/bentopdf && docker compose stop` on
-`homelab`.
-
-**Verify**
-
-```sh
-kubectl -n bentopdf get pods                          # 1 Running
-curl -sI https://bentopdf.lab.ejsadiarin.com | head -1   # 200
+```yaml
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - bentopdf.yaml
 ```
 
-In the browser, merge two small PDFs.
+`apps/bentopdf/bentopdf.yaml`:
+
+```yaml
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: bentopdf
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: bentopdf
+  namespace: bentopdf
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: bentopdf}
+  template:
+    metadata:
+      labels: {app: bentopdf}
+    spec:
+      securityContext: {runAsNonRoot: true, runAsUser: 101, runAsGroup: 101}
+      containers:
+        - name: bentopdf
+          image: ghcr.io/alam00000/bentopdf@sha256:c3729000f885059680cee9d49df50b21410cf80896be06f7e070de8f85a37816
+          ports: [{containerPort: 8080}]
+          readinessProbe:
+            tcpSocket: {port: 8080}
+          resources:
+            requests: {cpu: 10m, memory: 32Mi}
+            limits: {memory: 256Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: {drop: [ALL]}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: bentopdf
+  namespace: bentopdf
+spec:
+  selector: {app: bentopdf}
+  ports: [{port: 80, targetPort: 8080}]
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: bentopdf
+  namespace: bentopdf
+spec:
+  parentRefs: [{name: internal, namespace: gateway, sectionName: https}]
+  hostnames: [bentopdf.lab.ejsadiarin.com]
+  rules:
+    - backendRefs: [{name: bentopdf, port: 80}]
+```
+
+Then `  - bentopdf` in `apps/kustomization.yaml`, and 16.2's test, push and Verify
+with `bentopdf` in place of `glance` (the client dry run prints four lines).
+
+In the browser, merge two small PDFs. Then stop the old one, on `homelab`:
+`cd ~/services/bentopdf && docker compose stop`.
 
 ### 16.4 Gitea
 
@@ -4016,7 +4086,7 @@ Ask the owner first: steps 3 and 4 delete data.
 ```sh
 # homelab
 [ "$(hostname)" = homelab ] || echo "STOP: this is not homelab"
-docker ps --format '{{.Names}}'                 # only traefik
+docker ps --format '{{.Names}}'                 # traefik, and aurelith (the owner's game): ask where it goes first
 docker compose ls -a                            # traefik running; the others exited or absent
 ```
 

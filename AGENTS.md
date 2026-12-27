@@ -26,7 +26,7 @@ Checkouts: `orion` (admin access, the secrets key) and `homelab` (`~/personal/co
 - **Secrets** are `*.sops.yaml` files, encrypted before they touch the disk. Never print one, never ask for one in the chat, never bypass the pre-commit guard with `--no-verify`.
 - **Versions:** patch releases after reading their notes; minor or major ones only after a compatibility check. Never k3s 1.37 while Cilium is 1.20.
 - **Production CORE runs only here.** Never run `make stack-up` or `docker compose up` for coregateway on `homelab`: it would start a second CORE on the old database.
-- **Docs ship with the change**, in the same push.
+- **Docs ship with the change**, in the same push. Updating, committing and pushing documentation needs no permission (owner, 2026-12-27), here and in coregateway: only `*.md` files, only what was checked. Manifests, scripts and the vault rules below keep their own rules.
 
 ## The vault and the journal (strict)
 
