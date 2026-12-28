@@ -1,0 +1,51 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: bentopdf
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: bentopdf
+  namespace: bentopdf
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: bentopdf}
+  template:
+    metadata:
+      labels: {app: bentopdf}
+    spec:
+      securityContext: {runAsNonRoot: true, runAsUser: 101, runAsGroup: 101}
+      containers:
+        - name: bentopdf
+          image: ghcr.io/alam00000/bentopdf@sha256:c3729000f885059680cee9d49df50b21410cf80896be06f7e070de8f85a37816
+          ports: [{containerPort: 8080}]
+          readinessProbe:
+            tcpSocket: {port: 8080}
+          resources:
+            requests: {cpu: 10m, memory: 32Mi}
+            limits: {memory: 256Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: {drop: [ALL]}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: bentopdf
+  namespace: bentopdf
+spec:
+  selector: {app: bentopdf}
+  ports: [{port: 80, targetPort: 8080}]
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: bentopdf
+  namespace: bentopdf
+spec:
+  parentRefs: [{name: internal, namespace: gateway, sectionName: https}]
+  hostnames: [bentopdf.lab.ejsadiarin.com]
+  rules:
+    - backendRefs: [{name: bentopdf, port: 80}]
