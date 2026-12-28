@@ -1,0 +1,32 @@
+apiVersion: v1
+data:
+    admin-password: ENC[AES256_GCM,data:tJP7/VMdWYJxWX/eSMdupzJTG0sxHQfwHlyRTMIKWks82yiSYVSHCdCj+rw=,iv:+wBhYyyaqIr2bXBp6rzchACDz1vdTeh075ax0MD8pnk=,tag:+Cc0ZQUdQOwCQxRutG/edA==,type:str]
+    admin-user: ENC[AES256_GCM,data:7VnOd1do64E=,iv:F7NxVGfk/J52htVEr+escrhd/WzHdE+VfRuT1sJTOVs=,tag:gel3Efudsd5cm0+zqi0yIg==,type:str]
+kind: Secret
+metadata:
+    name: grafana-admin
+    namespace: monitoring
+sops:
+    age:
+        - enc: |
+            -----BEGIN AGE ENCRYPTED FILE-----
+            YWdlLWVuY3J5cHRpb24ub3JnL3YxCi0+IFgyNTUxOSA4T1dFOTlCZTc1TTdaTWNY
+            NVYrUG5Xd05tblp5YURVL1hZdHdwZTJocngwCnN4Y0JkdGl0L0VCRTFPZE95SHlR
+            U2ZXTzMvVEZMZ3VwbTdGMlVwQUdCNDAKLS0tIDFyQmtVaGxFT0dHaExhQWEzSkcw
+            U3NCNkVBN0c0SGIzV0N3Y1lWbHlTZmcK9P4sYKXyFHos9i9mJnL/p9FOQCXJJdv4
+            BOFPFKffDa4t1FEG8a0/Cb71rd1HCA5R3V/TduWTlV//WOsnnY3hhA==
+            -----END AGE ENCRYPTED FILE-----
+          recipient: age1cmwn4exr702nt75klnl7el9ny833vz8j7aj3ecsu5tc4vhy8juzqjl84xy
+        - enc: |
+            -----BEGIN AGE ENCRYPTED FILE-----
+            YWdlLWVuY3J5cHRpb24ub3JnL3YxCi0+IFgyNTUxOSBKMDBieFRFKzRDMXlOb2Uw
+            YUNsa0dNdXRSVnJsMlo4M2RLcDZaTzNOM1ZRCld2Q1QvVDVNSmNORml0aWZHOVV0
+            dUd5Y21VZUFYbVp0bENOWFpubENYNTQKLS0tICsxek4zRStaRFhUUXhCdXFqejZr
+            amh0QlV1L2tIYXF1N0NmWURhanI0elUKqd6dujqK02gO3nOstIFGGTH7IQOLpzb6
+            wwGefF4uqg9N/4u8BgmkjmqzulkzCELEYFfA54I49vGdkcF/SVdKqA==
+            -----END AGE ENCRYPTED FILE-----
+          recipient: age1y4xexseamm62wkck6zh8wu6075az97wylnh8s03ez0mcd0gkj3zs0dyvjz
+    encrypted_regex: ^(data|stringData)$
+    lastmodified: "2026-12-28T16:13:56Z"
+    mac: ENC[AES256_GCM,data:Ij9jUkMuyy5Xk5bnG2slCQZFJOorBQcduNkE2Xno022iuhCeDPR8gBzfoRwe8iVjl8cWWbu84jJH1kzakoS7qebk6VzEKOFmE7+HZ2h/unOOi73mQGlSO2aHWqQbqa7f+vC1hxRx2h87/F4Ko/TSK3qlgQA9IIPDxqaxHvFg8Ck=,iv:AgsLuxd5gyCQHN97hG7Ih1MShf/ozuDa2KZJeNCCTdQ=,tag:LzaVoqGKJuLxBmJ2doO4yw==,type:str]
+    version: 3.13.3

@@ -1,0 +1,11 @@
+# Grafana: tailnet only, with its own login.
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: grafana
+  namespace: monitoring
+spec:
+  parentRefs: [{name: internal, namespace: gateway, sectionName: https}]
+  hostnames: [grafana.lab.ejsadiarin.com]
+  rules:
+    - backendRefs: [{name: vmks-grafana, port: 80}]
