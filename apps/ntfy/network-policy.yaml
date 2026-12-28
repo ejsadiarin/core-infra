@@ -1,5 +1,5 @@
 # Phones and the backup check come through the internal Gateway, coreban's
-# reminders straight from its pods. ntfy calls nothing: Android phones connect
+# reminders and the cluster's alerts straight from their pods. ntfy calls nothing: Android phones connect
 # to it. (iPhones would need upstream-base-url and a rule for ntfy.sh.)
 # The port is the pod's, not the Service's.
 apiVersion: cilium.io/v2
@@ -18,6 +18,15 @@ spec:
         - matchLabels:
             k8s:io.kubernetes.pod.namespace: coregateway
             app: coreban-api
+      toPorts:
+        - ports: [{port: "2586", protocol: TCP}]
+    - fromEndpoints:                           # alerts: homelab-k3s.md section 17.3
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: monitoring
+            app.kubernetes.io/name: vmalertmanager
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: flux-system
+            app: notification-controller
       toPorts:
         - ports: [{port: "2586", protocol: TCP}]
   egress:

@@ -65,9 +65,22 @@ spec:
     kubeProxy: {enabled: false}                                # Cilium replaced it
     # k3s runs these inside its own process, not as pods. The scrapes under
     # extraObjects find the servers by label, so no address is written here.
-    kubeControllerManager: {service: {enabled: false}}
-    kubeScheduler: {service: {enabled: false}}
-    kubeEtcd: {service: {enabled: false}}
+    # The chart's own ones go off (without a Service they would match every pod),
+    # and their alert rules and dashboards stay on.
+    kubeControllerManager: {enabled: false}
+    kubeScheduler: {enabled: false}
+    kubeEtcd: {enabled: false}
+    defaultRules:
+      groups:
+        etcd: {enabled: true}
+        kubernetes-system-scheduler: {enabled: true}
+        kubernetes-system-controller-manager: {enabled: true}
+        kube-scheduler.rules: {enabled: true}
+    defaultDashboards:
+      dashboards:
+        etcd: {enabled: true}
+        scheduler: {enabled: true}
+        controller-manager: {enabled: true}
     extraObjects:
       - apiVersion: operator.victoriametrics.com/v1beta1
         kind: VMNodeScrape
