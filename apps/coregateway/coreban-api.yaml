@@ -16,7 +16,9 @@ spec:
     metadata:
       labels: {app: coreban-api}
     spec:
-      terminationGracePeriodSeconds: 30
+      # A reminder being sent when the pod stops is finished first: ntfy takes
+      # up to 33 s to give up, then each device up to 10 (coregateway#277).
+      terminationGracePeriodSeconds: 60
       topologySpreadConstraints:
         - maxSkew: 1
           topologyKey: kubernetes.io/hostname
