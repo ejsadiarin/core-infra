@@ -80,10 +80,8 @@ that can destroy data starts with a hostname guard. **Agents: read
 | Compose settings, on `homelab` | Settings files of Traefik, Glance and BentoPDF, and the old Compose files | restic (`backup-settings`, 2.5) | The restic bucket | 03:20 | Until pruned | A day |
 | Cluster state | Every Kubernetes object | k3s etcd snapshots | `…/etcd` | Every 6 h | 7 days | 6 hours; used by path B only |
 
-Not restored, because they rebuild themselves: Grafana's volume (backed
-up, but victoria-metrics-k8s-stack sits in `infra-controllers` and creates a
-new one before the restore; dashboards live in Git), the metrics and logs
-volumes (on `local-path`, never backed up), Valkey's queue, container
+Not restored, because they rebuild themselves: Grafana's, the metrics' and the logs'
+volumes (on `local-path`, never backed up; the dashboards come from the chart), Valkey's queue, container
 images.
 
 The two database rows give `coredb` and Immich's database two independent
@@ -671,7 +669,7 @@ unset GITHUB_TOKEN                                           # delete it on GitH
 
 ```sh
 flux get kustomizations                     # infra-controllers, infra-configs Ready; apps suspended
-kubectl get pvc -A                          # only victoria-metrics-k8s-stack's, in monitoring
+kubectl get pvc -A                          # real: only monitoring's three. drill: none, it has no monitoring
 ```
 
 **Pause with `flux suspend` only.** Flux removes what `kubectl patch` or `edit`
@@ -683,8 +681,8 @@ production, so every push reaches it too, unless `apps` is suspended.
 Check the result (`flux get kustomization apps`): `flux suspend` exits `0` even
 when `apps` does not exist yet.
 
-Those new monitoring claims are expected: the restore skips them and they
-start empty. Any other Longhorn claim here was created too early.
+Monitoring's claims are on `local-path` and start empty. Any Longhorn claim here was
+created too early.
 Find its claim, delete the claim and the volume (they are new and empty),
 and check again.
 

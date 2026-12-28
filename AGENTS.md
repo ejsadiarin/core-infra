@@ -7,7 +7,7 @@ The homelab: a k3s cluster run by Flux from this repository, and the Docker Comp
 | Path | What |
 |---|---|
 | `clusters/homelab` | Flux entry points. `clusters/drill` is the restore drill's copy |
-| `infrastructure/` | Platform: Cilium, CoreDNS, cert-manager, Longhorn, CloudNativePG, Gateways |
+| `infrastructure/` | Platform: Cilium, CoreDNS, cert-manager, Longhorn, CloudNativePG, Gateways. `monitoring/` and `upgrades/` are Flux Kustomizations of their own, not in the drill. **Changing `version` in `upgrades/k3s.yaml` upgrades the nodes** |
 | `apps/` | What runs on the cluster. `apps/coregateway` is CORE |
 | `docs/` | The guides (start at `README.md`). `docs/templates/app` is the template for a new app, the rest of `docs/templates` holds manifests not applied yet; `docs/archive`, what is no longer used |
 | `scripts/` | `,core-status` (CORE at a glance), `,backup-now` (every backup, by hand), `backup-check/` (the nightly restic jobs on `sirius` and `homelab`, the daily check of every backup, the failure alert), `restore/` (`homelab-restore`, the whole restore in one command; `homelab-verify`, its checks, read-only on production), `check-docs` (every link in the docs: run it after editing them) |
@@ -31,5 +31,5 @@ Checkouts: `orion` (admin access, the secrets key) and `homelab` (`~/personal/co
 ## The vault and the journal (strict)
 
 - Agents may read and write **only inside `~/vault/core`**, and write only on `sirius`: `homelab`'s copy is to become receive-only.
-- `~/vault/Personal/Journal` and `~/vault/assets` hold the owner's personal journal. There, agents may only run scripts that print totals (counts, sizes, whether names match a pattern): **never print a file's name, never open, read, copy, write, move or delete a file**, and never send anything from them anywhere. Logs of `coreban-journal`, and lines about the journal in `coreban-api`'s and `coregateway-api`'s logs, can contain file names: filter them out.
+- `~/vault/Personal/Journal` and `~/vault/assets` hold the owner's personal journal. There, agents may only run scripts that print totals (counts, sizes, whether names match a pattern): **never print a file's name, never open, read, copy, write, move or delete a file**, and never send anything from them anywhere. Logs of `coreban-journal`, and lines about the journal in `coreban-api`'s, `coregateway-api`'s and `web`'s logs, can contain file names: filter them out. VictoriaLogs collects from CORE only the pods listed in `infrastructure/monitoring/release.yaml`: don't add these.
 - Everything else under `~/vault` is off-limits, the restic scripts (`,backup-homelab`, `,verify-backup`) included: they may be run by the owner, not read or edited by agents. Don't change Syncthing's setup.

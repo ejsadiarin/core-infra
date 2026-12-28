@@ -41,7 +41,7 @@ of it: it grows the cluster once a third machine, `zolt`, exists.
 | 6 | `coredb` into CloudNativePG, then the coregateway stack (vault worker and journal on `sirius`), then ntfy | **CORE moved 2026-12-23**: 15.8 and 15.1–15.6 are done. So are 15.7 (2026-12-24) and 3.2 step 4 (2026-12-25). ntfy (16.1) followed on 2026-12-25: **step 6 is done** | Moves those services and their database: a short CORE outage at the database move; `homelab`'s vault becomes a receive-only copy |
 | 7 | Immich, library copied to `sirius` | **Moved 2026-12-25**, straight to v4.0.1 ([`immich-migration.md`](./immich-migration.md), "What was done"). Left: the Compose copy's removal after two weeks | An hour of Immich downtime |
 | 8 | Glance, BentoPDF, then Gitea | Sections 16.2–16.4. **Done 2026-12-28**: Gitea moved on 2026-12-26, Glance and BentoPDF on 2026-12-28 | Each is down for minutes; their `*.local` names stop |
-| 9 | The first full restore drill, then operate | **The drill passed 2026-12-26**, by hand and then by `homelab-restore` ([`homelab-backup-restore.md`](./homelab-backup-restore.md), its run log). Left: sections 17 (observability) and 19 (upgrades), not started | No: the drill runs on a separate machine |
+| 9 | The first full restore drill, then operate | **The drill passed 2026-12-26**, by hand and then by `homelab-restore` ([`homelab-backup-restore.md`](./homelab-backup-restore.md), its run log). Section 17 (monitoring) runs since 2026-12-29; left there: the alerts' secrets, by the owner (17.3). Section 19 (upgrades): the k3s part runs since the same day; left: installing the Renovate app | No: the drill runs on a separate machine |
 | 10 | Empty `homelab`'s Compose | Section 16.5 | Traefik and every `*.local` name stop; the old copies of the moved data on `homelab` are deleted |
 
 Step 10 ends the migration: every service runs on the two nodes, and
@@ -243,7 +243,7 @@ server.
 | victoria-metrics-k8s-stack | chart `0.100.2` | VictoriaMetrics `v1.158.0`; checked 2026-12-13 |
 | prometheus-operator-crds | chart `33.0.2` | Prometheus Operator `v0.95.2` CRDs only; checked 2026-12-13 |
 | Reloader | chart `2.2.21` | |
-| system-upgrade-controller | `v0.21.0` | |
+| system-upgrade-controller | `v0.21.1` | |
 | cloudflared | `2026.12.2` | |
 | sops / age | `v3.13.3` / `v1.3.2` | |
 | ntfy | `v2.38.4` | |
@@ -1387,8 +1387,8 @@ added by their own sections (10, 17 and 19), the rest now:
 | `cnpg` | `cloudnative-pg` (`https://cloudnative-pg.github.io/charts`) | `0.29.2` | `cnpg-system` | Defaults |
 | `cnpg-barman` | `plugin-barman-cloud` (same repository) | `0.9.0` | `cnpg-system` | Needs cert-manager; add `dependsOn` |
 | `prometheus-crds` | `prometheus-operator-crds` (`https://prometheus-community.github.io/helm-charts`) | `33.0.2` | `monitoring` | Defaults. CRDs only, so charts' `ServiceMonitor`s apply |
-| `monitoring` | `victoria-metrics-k8s-stack` (`https://victoriametrics.github.io/helm-charts`) | `0.100.2` | `monitoring` | Section 17; `releaseName: vmks`; `dependsOn` `prometheus-crds` |
-| `system-upgrade` | Plain manifests from the release page | `v0.21.0` | `system-upgrade` | Section 19 |
+| `monitoring` | `victoria-metrics-k8s-stack` (`https://victoriametrics.github.io/helm-charts`) | `0.100.2` | `monitoring` | Section 17. In `infrastructure/monitoring`, a Flux Kustomization of its own |
+| `system-upgrade` | Plain manifests from the release page | `v0.21.1` | `system-upgrade` | Section 19. In `infrastructure/upgrades`, a Flux Kustomization of its own |
 
 Adopting Cilium: when the `HelmRelease` named `cilium` in `kube-system`
 reconciles, Flux upgrades the existing Helm release in place. Confirm with
@@ -4202,79 +4202,30 @@ VictoriaMetrics operator turns each object into its own kind. It's the
 written all the time. So they go on `local-path` (section 10.1): one copy,
 on the node, no Longhorn replica traffic, no nightly backup, deleted with
 the claim. Pin them to `sirius`, which has the room. Grafana's small volume
-(users and preferences; dashboards come from Git) stays on `longhorn`.
+(users and preferences; dashboards come from the chart) is on `local-path` too: on
+Longhorn, a restore would bring back its claim next to the new one.
 
 ### 17.2 The HelmRelease
 
-`infrastructure/controllers/monitoring/`, with `releaseName: vmks` so the
-names below are predictable:
+Done 2026-12-29: [`infrastructure/monitoring`](../infrastructure/monitoring/release.yaml),
+with `releaseName: vmks` so the names below are predictable.
 
-```yaml
-# Values for victoria-metrics-k8s-stack 0.100.2
-vmsingle:
-  spec:
-    retentionPeriod: 15d
-    storage:
-      storageClassName: local-path
-      resources: {requests: {storage: 10Gi}}
-    nodeSelector: {lab.ejsadiarin.com/class: compute}
-vlsingle:
-  enabled: true
-  spec:
-    retentionPeriod: 14d
-    storage:
-      storageClassName: local-path
-      resources: {requests: {storage: 5Gi}}
-    nodeSelector: {lab.ejsadiarin.com/class: compute}
-vlagent:
-  enabled: true                   # the chart wires it to VLSingle
-alertmanager:
-  spec:
-    configSecret: alertmanager-config     # below; the chart's `config` is then ignored
-grafana:
-  plugins: [victoriametrics-logs-datasource]   # the chart adds the logs data source only if this is installed
-  persistence: {enabled: true, storageClassName: longhorn, size: 2Gi}
-  deploymentStrategy: {type: Recreate}         # its Longhorn volume attaches to one pod at a time
-  admin: {existingSecret: grafana-admin}       # sops Secret with admin-user / admin-password
-kubeProxy: {enabled: false}       # Cilium replaced it
-# k3s runs these inside its own process, not as pods: point at the server.
-# One entry per server; add <HOMELAB_IP> and <ZOLT_IP> in section 20.
-kubeControllerManager:
-  endpoints: [<SIRIUS_IP>]
-  vmScrape:
-    spec:
-      endpoints:
-        - port: http-metrics
-          scheme: https
-          bearerTokenFile: /var/run/secrets/kubernetes.io/serviceaccount/token
-          tlsConfig: {insecureSkipVerify: true}   # self-signed serving certificate
-kubeScheduler:
-  endpoints: [<SIRIUS_IP>]
-  vmScrape:
-    spec:
-      endpoints:
-        - port: http-metrics
-          scheme: https
-          bearerTokenFile: /var/run/secrets/kubernetes.io/serviceaccount/token
-          tlsConfig: {insecureSkipVerify: true}
-kubeEtcd:
-  endpoints: [<SIRIUS_IP>]
-  service: {port: 2381, targetPort: 2381}
-  vmScrape:
-    spec:
-      endpoints:
-        - port: http-metrics
-          scheme: http              # etcd-expose-metrics is plain HTTP
+| Choice | Why |
+|---|---|
+| Its own Flux Kustomization, `clusters/homelab/monitoring.yaml` | In `infra-controllers`, a broken chart would hold up every deploy of CORE |
+| Not in `clusters/drill` | A drill would scrape production and ping its dead-man check |
+| The control plane is found by the server's label (`VMNodeScrape`) | No node address in a public repository, and a new server needs no change. The chart's own three scrapes are off: without a Service they match every pod |
+| CORE's logs are not collected, except the pods listed in `excludeFilter` | They can hold the names of journal files (`AGENTS.md`). A new pod stays out until it is listed. Read the others with `kubectl logs` |
+
+Grafana: <https://grafana.lab.ejsadiarin.com>, user `admin`. The password, on `orion`:
+
+```sh
+sops -d --extract '["data"]["admin-password"]' infrastructure/monitoring/grafana-admin.sops.yaml | base64 -d; echo
 ```
 
-Helm replaces lists instead of merging them. That's why each `endpoints`
-entry above is written out in full.
+Grafana has its own login, but it still stays off the public Gateway.
 
-Add a route for `grafana.lab.ejsadiarin.com` to Service `vmks-grafana:80`
-on the internal Gateway. Grafana has its own login, but it still stays off
-the public Gateway.
-
-After this release is up, turn on `serviceMonitor.enabled` (CloudNativePG:
+Still to do: turn on `serviceMonitor.enabled` (CloudNativePG:
 `monitoring.enablePodMonitor` on each `Cluster`) in the Cilium,
 cert-manager, Longhorn and CloudNativePG values.
 
@@ -4286,8 +4237,21 @@ metrics port, for example CloudNativePG's 9187.
 
 ### 17.3 Alerts to ntfy, and a dead-man check
 
-`infrastructure/controllers/monitoring/alertmanager.sops.yaml`, a Secret
-named `alertmanager-config` with one key, `alertmanager.yaml`:
+Create the Healthchecks.io check first (below). Then, on `orion`, one command makes
+the two ntfy logins (each can only write to its topic), asks for the check's ping
+URL, and writes both Secrets, encrypted:
+
+```sh
+infrastructure/monitoring/make-alert-secrets
+```
+
+Then in `infrastructure/monitoring`: add `alertmanager.sops.yaml`, `flux-ntfy.sops.yaml`
+and `flux-alerts.yaml` to `kustomization.yaml`, set
+`alertmanager: {spec: {configSecret: alertmanager-config}}` in `release.yaml`, and push.
+On the phone, subscribe to `alerts` and `flux`. ntfy's network policy lets only
+Alertmanager and Flux's notification controller in.
+
+What the script writes to `alertmanager-config`, key `alertmanager.yaml`:
 
 ```yaml
 route:
@@ -4303,6 +4267,8 @@ route:
       group_interval: 1m
       repeat_interval: 1m
     - matchers: [alertname = "InfoInhibitor"]
+      receiver: blackhole
+    - matchers: [severity = "info"]           # Grafana only, never the phone
       receiver: blackhole
 receivers:
   - name: ntfy
@@ -4320,10 +4286,6 @@ inhibit_rules:
   - source_matchers: [severity = "critical"]
     target_matchers: [severity = "warning"]
     equal: [alertname, namespace]
-  # Info alerts (CPU throttling and the like) stay in Grafana, off the phone.
-  - source_matchers: [alertname = "InfoInhibitor"]
-    target_matchers: [severity = "info"]
-    equal: [namespace]
 ```
 
 `?template=alertmanager` is one of ntfy's built-in templates, so the
@@ -4341,31 +4303,8 @@ may be down too.
 upgrade, otherwise shows only in `flux get`. Flux's notification
 controller posts those events. ntfy has no Flux template, so the URL
 carries an inline one: the title and message in `t=` and `m=`.
-`infrastructure/configs/flux-alerts.yaml`, with its token Secret
-sops-encrypted beside it:
-
-```yaml
-apiVersion: notification.toolkit.fluxcd.io/v1beta3
-kind: Provider
-metadata: {name: ntfy, namespace: flux-system}
-spec:
-  type: generic
-  # t = "Flux: {{.involvedObject.kind}} {{.involvedObject.namespace}}/{{.involvedObject.name}}"
-  # m = "{{.reason}}: {{.message}}"
-  address: "http://ntfy.ntfy.svc.cluster.local/flux?tpl=1&t=Flux%3A%20%7B%7B.involvedObject.kind%7D%7D%20%7B%7B.involvedObject.namespace%7D%7D%2F%7B%7B.involvedObject.name%7D%7D&m=%7B%7B.reason%7D%7D%3A%20%7B%7B.message%7D%7D"
-  secretRef: {name: ntfy-flux}    # key `headers`: "Authorization: Bearer <NTFY_TOKEN>"
----
-apiVersion: notification.toolkit.fluxcd.io/v1beta3
-kind: Alert
-metadata: {name: errors, namespace: flux-system}
-spec:
-  providerRef: {name: ntfy}
-  eventSeverity: error
-  eventSources:
-    - {kind: GitRepository, name: "*"}
-    - {kind: Kustomization, name: "*"}
-    - {kind: HelmRelease, name: "*", namespace: "*"}
-```
+It is written, and not applied until the secrets exist:
+[`infrastructure/monitoring/flux-alerts.yaml`](../infrastructure/monitoring/flux-alerts.yaml).
 
 Both need ntfy, so they come after section 16.1. Until then, use
 `flux get all -A --status-selector ready=false`.
@@ -4621,13 +4560,15 @@ version: v1.36.8+k3s1
 
 ### Renovate
 
-Install the hosted Renovate GitHub app on `core-infra` (no token to keep).
-`renovate.json` at the repo root:
+Install the hosted Renovate GitHub app on `core-infra` only (no token to keep):
+<https://github.com/apps/renovate>. `renovate.json` is at the repo root since
+2026-12-29, checked with Renovate's own validator:
 
 ```json
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": ["config:recommended"],
+  "timezone": "Asia/Manila",
   "schedule": ["before 9am on saturday"],
   "minimumReleaseAge": "3 days",
   "flux": {"managerFilePatterns": ["/^(clusters|infrastructure|apps)/.+\\.ya?ml$/"]},
@@ -4710,58 +4651,13 @@ the migration Jobs from section 20 exist.
 
 ### k3s: system-upgrade-controller
 
-`infrastructure/controllers/system-upgrade/kustomization.yaml`:
+Runs since 2026-12-29: [`infrastructure/upgrades`](../infrastructure/upgrades/k3s.yaml),
+its own Flux Kustomization, not in `clusters/drill`. **Changing `version` in both Plans
+upgrades the nodes.** The first run, at the version already there, found nothing to
+replace and restarted nothing.
 
-```yaml
-apiVersion: kustomize.config.k8s.io/v1beta1
-kind: Kustomization
-resources:
-  # renovate: datasource=github-releases depName=rancher/system-upgrade-controller
-  - https://github.com/rancher/system-upgrade-controller/releases/download/v0.21.0/crd.yaml
-  # renovate: datasource=github-releases depName=rancher/system-upgrade-controller
-  - https://github.com/rancher/system-upgrade-controller/releases/download/v0.21.0/system-upgrade-controller.yaml
-```
-
-`infrastructure/configs/k3s-upgrade.yaml`:
-
-```yaml
-apiVersion: upgrade.cattle.io/v1
-kind: Plan
-metadata:
-  name: server
-  namespace: system-upgrade
-spec:
-  concurrency: 1
-  cordon: true
-  # renovate: datasource=github-releases depName=k3s-io/k3s
-  version: v1.36.8+k3s1
-  serviceAccountName: system-upgrade
-  nodeSelector:
-    matchExpressions:
-      - {key: node-role.kubernetes.io/control-plane, operator: In, values: ["true"]}
-  upgrade:
-    image: rancher/k3s-upgrade
----
-apiVersion: upgrade.cattle.io/v1
-kind: Plan
-metadata:
-  name: agent
-  namespace: system-upgrade
-spec:
-  concurrency: 1
-  cordon: true
-  # renovate: datasource=github-releases depName=k3s-io/k3s
-  version: v1.36.8+k3s1
-  serviceAccountName: system-upgrade
-  nodeSelector:
-    matchExpressions:
-      - {key: node-role.kubernetes.io/control-plane, operator: DoesNotExist}
-  prepare:
-    image: rancher/k3s-upgrade
-    args: [prepare, server]
-  upgrade:
-    image: rancher/k3s-upgrade
-```
+After any upgrade: `kubectl -n system-upgrade get plans` says `COMPLETE True` twice, and
+`kubectl get nodes` shows the version.
 
 Renovate bumps both Plans in one pull request. Release candidates
 (`-rc1+k3s1`) do not match the versioning pattern and are never offered.
@@ -5021,7 +4917,7 @@ Then stop one server for a minute (`sudo systemctl stop k3s` on `zolt`):
 | Longhorn | `defaultClassReplicaCount: 3` and `defaultReplicaCount: 3`. Then every existing volume: **Volume → Update Replicas Count → 3** in the UI, or `kubectl -n longhorn-system patch volumes.longhorn.io <name> --type merge -p '{"spec":{"numberOfReplicas":3}}'` | Section 10.2 |
 | `coredb` | `instances: 3`. Failover is automatic from now on | Section 15.8 |
 | Cilium operator | `operator.replicas: 2` | Section 5.2 |
-| VictoriaMetrics | `<HOMELAB_IP>` and `<ZOLT_IP>` in the three `endpoints` lists | Section 17.2 |
+| VictoriaMetrics | Nothing: it finds servers by their label | Section 17.2 |
 | CoreDNS | Nothing needed; `replicaCount: 3` is optional | Section 5.4 |
 | Immich, `coreban-vault-worker`, `coreban-journal` | Nothing: they stay pinned to `sirius`, where their data is. Three servers keep the cluster running without `sirius`, not those services | Section 1 |
 | `coreban-api` and the other stateless services | Spread across the three nodes | [#180](https://github.com/ejsadiarin/coregateway/issues/180) |

@@ -13,6 +13,7 @@ the Docker Compose services that haven't moved to it yet.
 | Gitea | Cluster | `gitea.lab.ejsadiarin.com`; SSH: `gitea-ssh.lab.ejsadiarin.com` |
 | Glance | Cluster | `glance.lab.ejsadiarin.com` |
 | BentoPDF | Cluster | `bentopdf.lab.ejsadiarin.com` |
+| Grafana: metrics, logs, alerts ([how](docs/homelab-k3s.md#17-observability)) | Cluster | `grafana.lab.ejsadiarin.com` |
 | `aurelith` | Docker on `homelab`, until it moves | `homelab`, port 4180 |
 
 Every address is on the tailnet only. A Cloudflare Tunnel is ready for an app that
