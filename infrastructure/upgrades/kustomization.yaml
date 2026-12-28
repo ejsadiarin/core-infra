@@ -1,0 +1,11 @@
+# k3s upgrades through Git: docs/homelab-k3s.md section 19.
+# Its own Flux Kustomization (clusters/homelab/upgrades.yaml), so a restore
+# drill, which has none, never upgrades itself.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  # renovate: datasource=github-releases depName=rancher/system-upgrade-controller
+  - https://github.com/rancher/system-upgrade-controller/releases/download/v0.21.1/crd.yaml
+  # renovate: datasource=github-releases depName=rancher/system-upgrade-controller
+  - https://github.com/rancher/system-upgrade-controller/releases/download/v0.21.1/system-upgrade-controller.yaml
+  - k3s.yaml

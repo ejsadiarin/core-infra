@@ -1,0 +1,15 @@
+# k3s upgrades. Apart from the rest, and not in clusters/drill, on purpose.
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: upgrades
+  namespace: flux-system
+spec:
+  dependsOn: [{name: infra-configs}]
+  interval: 30m
+  retryInterval: 2m
+  timeout: 15m
+  prune: true
+  wait: true
+  path: ./infrastructure/upgrades
+  sourceRef: {kind: GitRepository, name: flux-system}

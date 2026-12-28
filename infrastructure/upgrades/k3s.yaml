@@ -1,0 +1,38 @@
+# Changing `version` here UPGRADES THE NODES, sirius first, then homelab.
+# Never 1.37 while Cilium is 1.20 (AGENTS.md). A minor: section 19 first.
+apiVersion: upgrade.cattle.io/v1
+kind: Plan
+metadata:
+  name: server
+  namespace: system-upgrade
+spec:
+  concurrency: 1
+  cordon: true
+  # renovate: datasource=github-releases depName=k3s-io/k3s
+  version: v1.36.8+k3s1
+  serviceAccountName: system-upgrade
+  nodeSelector:
+    matchExpressions:
+      - {key: node-role.kubernetes.io/control-plane, operator: In, values: ["true"]}
+  upgrade:
+    image: rancher/k3s-upgrade
+---
+apiVersion: upgrade.cattle.io/v1
+kind: Plan
+metadata:
+  name: agent
+  namespace: system-upgrade
+spec:
+  concurrency: 1
+  cordon: true
+  # renovate: datasource=github-releases depName=k3s-io/k3s
+  version: v1.36.8+k3s1
+  serviceAccountName: system-upgrade
+  nodeSelector:
+    matchExpressions:
+      - {key: node-role.kubernetes.io/control-plane, operator: DoesNotExist}
+  prepare:                                    # waits until the server is done
+    image: rancher/k3s-upgrade
+    args: [prepare, server]
+  upgrade:
+    image: rancher/k3s-upgrade
