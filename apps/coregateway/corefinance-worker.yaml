@@ -4,7 +4,7 @@ metadata:
   name: corefinance-worker
   namespace: coregateway
 spec:
-  schedule: "5 0 * * *"
+  schedule: "5 * * * *"     # hourly: midnight comes at another hour for owners elsewhere, and a skipped rule is retried
   timeZone: Asia/Manila
   concurrencyPolicy: Forbid
   successfulJobsHistoryLimit: 3
@@ -12,6 +12,10 @@ spec:
   jobTemplate:
     spec:
       backoffLimit: 2
+      # Forbid + a job that never ends (an image that can't be pulled, a hung
+      # database call) = no later run ever starts. backoffLimit doesn't count
+      # a pod that never started, so end the job by time (coregateway#268).
+      activeDeadlineSeconds: 900
       template:
         metadata:
           labels: {app: corefinance-worker}   # its network policy selects this
@@ -19,7 +23,7 @@ spec:
           restartPolicy: Never
           containers:
             - name: worker
-              image: ghcr.io/ejsadiarin/corefinance-cron-worker:sha-712bf95
+              image: ghcr.io/ejsadiarin/corefinance-cron-worker:sha-3e8a089
               args: ["--once"]
               envFrom:
                 - secretRef: {name: corefinance}

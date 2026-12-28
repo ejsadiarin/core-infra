@@ -2861,7 +2861,7 @@ metadata:
   name: corefinance-worker
   namespace: coregateway
 spec:
-  schedule: "5 0 * * *"
+  schedule: "5 * * * *"          # hourly; a run with nothing due is one small query
   timeZone: Asia/Manila
   concurrencyPolicy: Forbid
   successfulJobsHistoryLimit: 3
@@ -2869,6 +2869,7 @@ spec:
   jobTemplate:
     spec:
       backoffLimit: 2
+      activeDeadlineSeconds: 900   # a stuck job would block every later one
       template:
         spec:
           restartPolicy: Never
