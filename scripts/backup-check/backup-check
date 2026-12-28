@@ -84,6 +84,15 @@ else
   fail "cnpg: cannot list clusters or backups"
 fi
 
+# --- The gateway's own dumps: the newest finished one newer than MAX_H. The
+# time is the one in its name; a dump still being written ends in .partial.
+if l=$(k -n coregateway exec deploy/coregateway-api -c coregateway-api -- ls /backups 2>&1); then
+  mapfile -t ts < <(sed -nE 's/^coredb-(nightly|manual)-([0-9]{4})([0-9]{2})([0-9]{2})T([0-9]{2})([0-9]{2})([0-9]{2})Z-pg[0-9]+\.dump$/\2-\3-\4T\5:\6:\7Z/p' <<<"$l")
+  check_fresh "gateway dump of coredb" "$(newest "${ts[@]}")" "$MAX_H"
+else
+  fail "gateway dump of coredb: cannot list /backups: $l"
+fi
+
 # --- restic: once the job runs on sirius (homelab-k3s.md section 3.2)
 # As the owner of the env file, not as root: root should not run a user's file.
 if [ -n "${RESTIC_ENV:-}" ]; then

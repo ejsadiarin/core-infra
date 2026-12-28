@@ -219,6 +219,7 @@ shows the server unreachable.
 |---|---|
 | etcd | `k3s etcd-snapshot ls` has no `s3` snapshot newer than 7 hours |
 | CloudNativePG | For `coredb`, Immich and `gitea-db`: no `Backup` in phase `completed` newer than 26 hours, or the cluster's `ContinuousArchiving` condition is not `True` |
+| Gateway dumps | The newest finished dump of `coredb` in the gateway's `/backups`, nightly or manual, is older than 26 hours. The volume's own check below says nothing about the dumps in it |
 | Longhorn volumes | Any volume's newest backup is older than 26 hours (`kubectl -n longhorn-system get backups.longhorn.io`) |
 | Longhorn system | No `SystemBackup` in state `Ready` newer than 26 hours |
 | restic | The newest snapshot of any 2.5 job (`photos`, `vault`, `feed`, `settings`) is older than 26 hours |
@@ -291,7 +292,7 @@ backup too old, and the alert must reach the phone:
 
 ```sh
 sudo env MAX_H=0 ETCD_MAX_H=0 /usr/local/bin/backup-check; echo "rc=$?"
-#   three FAIL lines, rc=1, and "Backup check failed on sirius" in homelab-backups
+#   a FAIL line for every backup, rc=1, and "Backup check failed on sirius" in homelab-backups
 ```
 
 Once restic runs on `sirius`, also stop its timer for a day and check that
