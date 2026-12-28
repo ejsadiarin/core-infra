@@ -1,6 +1,9 @@
-# Templates: CORE manifests that are not applied yet
+# Templates
 
-Flux doesn't read this folder. To use a template, copy it into
+**To deploy a new app, use [`app/`](app/README.md).** The rest of this page is about
+CORE manifests that are not applied yet.
+
+Flux doesn't read this folder. To use one of these, copy it into
 `apps/coregateway/`, adjust it, and add it to that folder's
 `kustomization.yaml`. The [build guide](../homelab-k3s.md) is the source of
 truth for the cluster.

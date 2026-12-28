@@ -976,8 +976,9 @@ Progress, times and logs: `~/.local/state/homelab-restore/<mode>` on the laptop.
 its own parts (the checks above, the etcd settings, the tailnet routes) are
 untested. By hand in real mode, and the script says when: the `k3s.lab` record,
 the next database lineage (2.2), `homelab`'s join, Syncthing and the nightly
-backup jobs. Not covered: what still runs on Compose (Glance, BentoPDF, Traefik).
-Gitea is covered since 2026-12-26.
+backup jobs. Not covered: what still runs on Compose (Traefik, `aurelith`).
+Gitea is covered since 2026-12-26, Glance and BentoPDF since 2026-12-28: they keep
+no data, so Flux alone brings them back.
 
 ---
 

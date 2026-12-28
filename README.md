@@ -11,7 +11,9 @@ the Docker Compose services that haven't moved to it yet.
 | ntfy | Cluster | `ntfy.lab.ejsadiarin.com` |
 | Immich | Cluster, its photos on `sirius` | `immich.lab.ejsadiarin.com` |
 | Gitea | Cluster | `gitea.lab.ejsadiarin.com`; SSH: `gitea-ssh.lab.ejsadiarin.com` |
-| Glance, BentoPDF, behind Traefik | Compose on `homelab`, until each moves | `*.local.ejsadiarin.com` |
+| Glance | Cluster | `glance.lab.ejsadiarin.com` |
+| BentoPDF | Cluster | `bentopdf.lab.ejsadiarin.com` |
+| `aurelith` | Docker on `homelab`, until it moves | `homelab`, port 4180 |
 
 Every address is on the tailnet only. A Cloudflare Tunnel is ready for an app that
 should be public; none is today ([how to publish one](docs/homelab-k3s.md#148-publishing-another-app)). The nodes are `sirius` (k3s server, i5,
@@ -29,6 +31,7 @@ should be public; none is today ([how to publish one](docs/homelab-k3s.md#148-pu
 | Restore Immich on Compose | [`docs/immich-restore-drill.md`](docs/immich-restore-drill.md) |
 | Restore every Compose service on another machine | [`RESTORE.md`](RESTORE.md) |
 | Deploy, watch and fix CORE | [`core-on-k3s.md`](https://github.com/ejsadiarin/coregateway/blob/main/docs/runbooks/core-on-k3s.md), in coregateway |
+| **Deploy a new app** | [`docs/templates/app/`](docs/templates/app/README.md) |
 | Use the manifests that aren't applied yet | [`docs/templates/`](docs/templates/README.md) |
 | Go back to CORE's old Compose database | [`docs/archive/coredb-local-postgres.md`](docs/archive/coredb-local-postgres.md) |
 

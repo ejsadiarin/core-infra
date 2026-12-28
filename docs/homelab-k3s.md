@@ -40,7 +40,7 @@ of it: it grows the cluster once a third machine, `zolt`, exists.
 | 5 | Syncthing and restic on `sirius` | **Done 2026-12-23**: section 3.2 steps 1 and 2 (its Verify table, first row). Steps 3 and 4 come with step 6, the timer with step 7 | No: `sirius` joins the vault as one more device |
 | 6 | `coredb` into CloudNativePG, then the coregateway stack (vault worker and journal on `sirius`), then ntfy | **CORE moved 2026-12-23**: 15.8 and 15.1–15.6 are done. So are 15.7 (2026-12-24) and 3.2 step 4 (2026-12-25). ntfy (16.1) followed on 2026-12-25: **step 6 is done** | Moves those services and their database: a short CORE outage at the database move; `homelab`'s vault becomes a receive-only copy |
 | 7 | Immich, library copied to `sirius` | **Moved 2026-12-25**, straight to v4.0.1 ([`immich-migration.md`](./immich-migration.md), "What was done"). Left: the Compose copy's removal after two weeks | An hour of Immich downtime |
-| 8 | Glance, BentoPDF, then Gitea | Sections 16.2–16.4. **Gitea moved 2026-12-26.** Left: Glance and BentoPDF, by the owner | Each is down for minutes; their `*.local` names stop |
+| 8 | Glance, BentoPDF, then Gitea | Sections 16.2–16.4. **Done 2026-12-28**: Gitea moved on 2026-12-26, Glance and BentoPDF on 2026-12-28 | Each is down for minutes; their `*.local` names stop |
 | 9 | The first full restore drill, then operate | **The drill passed 2026-12-26**, by hand and then by `homelab-restore` ([`homelab-backup-restore.md`](./homelab-backup-restore.md), its run log). Left: sections 17 (observability) and 19 (upgrades), not started | No: the drill runs on a separate machine |
 | 10 | Empty `homelab`'s Compose | Section 16.5 | Traefik and every `*.local` name stop; the old copies of the moved data on `homelab` are deleted |
 
@@ -88,8 +88,9 @@ the cluster with its database, at `https://core.lab.ejsadiarin.com`, on the
 tailnet only. Its Compose containers on `homelab` are stopped and must stay so.
 ntfy followed on 2026-12-25, at `https://ntfy.lab.ejsadiarin.com`.
 Immich moved the same day, to `https://immich.lab.ejsadiarin.com`, with its
-photos on `sirius`. Gitea moved on 2026-12-26. Glance, BentoPDF and Traefik are
-still on Compose, and so is `aurelith`, the owner's game. The
+photos on `sirius`. Gitea moved on 2026-12-26, Glance and BentoPDF on
+2026-12-28. Traefik is still on Compose, and so is `aurelith`, the owner's game, which
+the owner moves with [`templates/app`](./templates/app/README.md). The
 table below is the state before the build, kept because sections refer to it.
 
 Checked on `homelab` on 2026-12-13, and from the Compose restore drill onto
@@ -3531,8 +3532,8 @@ Keep the rule while it does.
 
 ### 16.2 Glance
 
-A new app is always the same four things, and this one has nothing to copy, so
-it is a good one to do by hand:
+Done 2026-12-28. For another app, start from [`templates/app`](./templates/app/README.md).
+A new app is always the same four things:
 
 | Step | What |
 |---|---|
@@ -3681,6 +3682,8 @@ gets a new name, so the pod restarts by itself. To undo any change, `git revert`
 and push. Removing the line from `apps/kustomization.yaml` removes the app.
 
 ### 16.3 BentoPDF
+
+Done 2026-12-28; two PDFs merged in the browser.
 
 The same steps. It works on PDFs in the browser: no config, no volume, no
 secrets. The digest is the image Compose runs.

@@ -1,0 +1,88 @@
+# TEMPLATE. Copy the folder to apps/<name>/, then change every line marked CHANGE.
+# "my-app" is the app's name. It must be the same everywhere, so replace all of
+# them at once:  sed -i 's/my-app/<name>/g' apps/<name>/*.yaml
+# Lines marked OPTIONAL: remove the "# " in front to use them.
+
+# --- 1. Namespace: the app's own area in the cluster
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: my-app
+---
+# --- 2. Deployment: runs the container, and starts it again when it dies
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: my-app
+  namespace: my-app
+  # annotations:
+  #   reloader.stakater.com/auto: "true"     # OPTIONAL: restart when its Secret changes
+spec:
+  replicas: 1
+  # strategy: {type: Recreate}               # OPTIONAL, needed with a volume: stop the old pod before the new one starts
+  selector:
+    matchLabels: {app: my-app}               # must equal the labels below and the Service's selector
+  template:
+    metadata:
+      labels: {app: my-app}
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000                      # CHANGE: the user the image runs as (README, "Which values?")
+        runAsGroup: 1000                     # CHANGE: usually the same number
+        # fsGroup: 1000                      # OPTIONAL, with a volume: lets that group write to it
+      containers:
+        - name: my-app
+          image: ghcr.io/OWNER/my-app:TAG    # CHANGE: image and an exact tag. Never "latest": nobody can tell what runs
+          ports: [{containerPort: 8080}]     # CHANGE: the port the app listens on inside the container
+          # env:                             # OPTIONAL: settings that are not secret
+          #   - {name: TZ, value: Asia/Manila}
+          # envFrom:                         # OPTIONAL: every key of the Secret becomes a variable
+          #   - secretRef: {name: my-app}
+          readinessProbe:                    # no traffic until this answers
+            httpGet: {path: /, port: 8080}   # CHANGE: a page that answers 200, and the port above
+          livenessProbe:                     # restarted when this stops answering
+            httpGet: {path: /, port: 8080}   # CHANGE: the same
+            initialDelaySeconds: 15
+            periodSeconds: 30
+          resources:
+            requests: {cpu: 10m, memory: 32Mi}   # CHANGE: what it uses when idle
+            limits: {memory: 256Mi}              # CHANGE: above this it is killed and restarted
+          securityContext:                   # the container gets no special rights
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true     # it can write only to the volumes below
+            capabilities: {drop: [ALL]}
+          volumeMounts:
+            - {name: tmp, mountPath: /tmp}
+            # - {name: cache, mountPath: /var/cache/nginx}   # OPTIONAL: nginx images need these two
+            # - {name: run, mountPath: /run}
+            # - {name: data, mountPath: /data}               # OPTIONAL: CHANGE the path to where the app keeps its data
+      volumes:
+        - {name: tmp, emptyDir: {}}          # emptyDir: scratch space, gone when the pod goes
+        # - {name: cache, emptyDir: {}}
+        # - {name: run, emptyDir: {}}
+        # - name: data                       # OPTIONAL: kept, and backed up every night (volume.yaml)
+        #   persistentVolumeClaim: {claimName: my-app-data}
+---
+# --- 3. Service: a fixed address inside the cluster: http://my-app.my-app.svc.cluster.local
+apiVersion: v1
+kind: Service
+metadata:
+  name: my-app
+  namespace: my-app
+spec:
+  selector: {app: my-app}
+  ports: [{port: 80, targetPort: 8080}]      # CHANGE targetPort: the containerPort above. Leave port at 80
+---
+# --- 4. HTTPRoute: the address you type in the browser
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: my-app
+  namespace: my-app
+spec:
+  parentRefs: [{name: internal, namespace: gateway, sectionName: https}]   # leave: the tailnet-only Gateway
+  hostnames: [my-app.lab.ejsadiarin.com]     # CHANGE if the address should differ from the name. One word before .lab
+  rules:
+    - backendRefs: [{name: my-app, port: 80}]   # the Service above
+      # timeouts: {request: 0s}              # OPTIONAL: for long uploads or open connections

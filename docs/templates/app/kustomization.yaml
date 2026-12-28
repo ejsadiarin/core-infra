@@ -1,0 +1,7 @@
+# The list of files Flux applies from this folder. A file that is not listed is ignored.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - app.yaml
+  # - volume.yaml            # only if the app keeps data (optional/volume.yaml)
+  # - secret.sops.yaml       # only if it needs a password or token (optional/secret.example.yaml)

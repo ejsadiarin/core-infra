@@ -1,0 +1,12 @@
+# Only for an app that keeps data. Copy it next to app.yaml, list it in
+# kustomization.yaml, and use the OPTIONAL "data", "strategy" and "fsGroup" lines in app.yaml.
+# Taking this file out of Git later DELETES the data: don't, without a look first.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: my-app-data
+  namespace: my-app
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: longhorn                 # leave: two nodes can use it, and it goes to B2 every night
+  resources: {requests: {storage: 2Gi}}      # CHANGE: it can grow later, never shrink
