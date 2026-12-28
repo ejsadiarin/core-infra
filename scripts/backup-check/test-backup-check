@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+# Tests backup-check's alert and heartbeat against a made-up cluster and ntfy on
+# localhost. Touches nothing real, takes a few seconds: ./test-backup-check
+# SCRIPT=<file> tests another copy.
+set -uo pipefail
+here=$(cd "$(dirname "$0")" && pwd); script=${SCRIPT:-$here/backup-check}
+t=$(mktemp -d); trap 'kill $srv 2>/dev/null; rm -rf "$t"' EXIT
+
+cat > "$t/kubectl" <<'S'
+#!/usr/bin/env bash
+now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+case "$*" in
+  *etcdsnapshotfiles*) echo '{"items":[{"spec":{"location":"s3://x"},"status":{"readyToUse":true,"creationTime":"'$now'"}}]}' ;;
+  *systembackups*) echo '{"items":[{"status":{"state":"Ready","createdAt":"'$now'"}}]}' ;;
+  *exec*) echo "coredb-nightly-$(date -u ${DUMP_AGE:+-d "$DUMP_AGE"} +%Y%m%dT%H%M%SZ)-pg18.dump" ;;
+  *) echo '{"items":[]}' ;;
+esac
+S
+chmod +x "$t/kubectl"
+
+# ntfy takes the token "good", and like the real one answers a bad token on
+# /v1/account with 200 and the role "anonymous". Its first $t/refuse requests fail, as while it starts.
+cat > "$t/server.py" <<'S'
+import http.server, os, sys
+d = sys.argv[1]
+class H(http.server.BaseHTTPRequestHandler):
+    def do(self):
+        self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        left = int(open(d + "/refuse").read() or 0)
+        code = 200; good = self.headers.get("Authorization") == "Bearer good"
+        if self.path != "/beat":
+            if left: open(d + "/refuse", "w").write(str(left - 1)); code = 503
+            elif not good and self.path != "/v1/account": code = 403
+        open(d + "/log", "a").write(f"{self.command} {self.path} {code}\n")
+        self.send_response(code); self.end_headers()
+        self.wfile.write(b'{"role":"user"}' if good else b'{"role":"anonymous"}')
+    do_GET = do_POST = do
+    def log_message(self, *a): pass
+s = http.server.HTTPServer(("127.0.0.1", 0), H)
+open(d + "/port.tmp", "w").write(str(s.server_port)); os.rename(d + "/port.tmp", d + "/port")
+s.serve_forever()
+S
+echo 0 > "$t/refuse"; python3 -I "$t/server.py" "$t" & srv=$!
+for _ in $(seq 50); do [ -s "$t/port" ] && break; sleep 0.1; done
+url=http://127.0.0.1:$(cat "$t/port")
+
+bad=0
+try() { # try <name> <want exit code> <want in the log, or "!text" for not> <VAR=value>...
+  local name=$1 rc=$2 want=$3 got ok=1; shift 3
+  : > "$t/log"
+  env ENV_FILE=/dev/null KUBECTL="$t/kubectl" RETRY_DELAY=1 RESTIC_ENV=skip NTFY_URL="$url" NTFY_TOKEN=good \
+    HEARTBEAT_URL="$url/beat" "$@" bash "$script" >"$t/out" 2>&1; got=$?
+  [ $got = "$rc" ] || ok=0
+  case $want in !*) grep -q -- "${want#!}" "$t/log" && ok=0 ;; *) grep -q -- "$want" "$t/log" || ok=0 ;; esac
+  if [ $ok = 1 ]; then echo "PASS  $name"; else bad=1; echo "FAIL  $name (exit $got, want $rc; log: $(tr '\n' ';' <"$t/log"))"; fi
+  echo 0 > "$t/refuse"
+}
+try "all fresh: pings the heartbeat" 0 "GET /beat 200"
+try "a stale dump: alerts" 1 "POST /homelab-backups 200" DUMP_AGE="27 hours ago"
+try "a stale dump: no ping" 1 "!/beat" DUMP_AGE="27 hours ago"
+try "a wrong token: no ping, though all is fresh" 1 "!/beat" NTFY_TOKEN=revoked
+echo 2 > "$t/refuse"
+try "ntfy still starting: the alert arrives in the end" 1 "POST /homelab-backups 200" DUMP_AGE="27 hours ago"
+try "RESTIC_ENV missing: alerts" 1 "POST /homelab-backups 200" RESTIC_ENV=
+try "a dry run: sends nothing" 0 "!." DRY_RUN=1
+exit $bad

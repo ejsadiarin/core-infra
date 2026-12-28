@@ -114,7 +114,7 @@ written in `apps/coregateway/`. Change the tag and push first.
 ## Backup and restore
 
 **Backups run by themselves every night, to Backblaze B2.** A failure reaches the
-phone through ntfy. No message means everything is fresh.
+phone through ntfy. No message means everything is fresh, once `HEARTBEAT_URL` is set: an outside check then emails if the daily check itself goes quiet ([2.3](docs/homelab-backup-restore.md)).
 
 | What | How | When |
 |---|---|---|

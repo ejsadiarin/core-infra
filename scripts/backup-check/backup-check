@@ -3,11 +3,15 @@
 # as root from backup-check.timer, and posts to ntfy only when something is
 # stale or failed. Reads /etc/backup-check/env (see env.example).
 #
-# Every layer that does not exist yet is skipped, not failed: CloudNativePG
-# until a Cluster exists, restic until RESTIC_ENV is set.
+# When all is fresh and ntfy takes the token, it pings HEARTBEAT_URL, an outside
+# check that emails when a ping is missing: silence then means "all good" only
+# because something else is listening for it.
+#
+# CloudNativePG is skipped, not failed, until a Cluster exists. A missing
+# RESTIC_ENV fails; RESTIC_ENV=skip leaves restic out on purpose.
 #
 # Test from the laptop, read-only and without posting:
-#   ENV_FILE=/dev/null KUBECTL=kubectl DRY_RUN=1 ./backup-check
+#   ENV_FILE=/dev/null RESTIC_ENV=skip KUBECTL=kubectl DRY_RUN=1 ./backup-check
 set -uo pipefail
 
 ENV_FILE=${ENV_FILE:-/etc/backup-check/env}
@@ -93,9 +97,13 @@ else
   fail "gateway dump of coredb: cannot list /backups: $l"
 fi
 
-# --- restic: once the job runs on sirius (homelab-k3s.md section 3.2)
+# --- restic: the host files (homelab-backup-restore.md section 2.5)
 # As the owner of the env file, not as root: root should not run a user's file.
-if [ -n "${RESTIC_ENV:-}" ]; then
+if [ "${RESTIC_ENV:-}" = skip ]; then
+  note "restic: skipped (RESTIC_ENV=skip)"
+elif [ ! -r "${RESTIC_ENV:-}" ]; then
+  fail "restic: not checked, RESTIC_ENV is missing or not a readable file ('${RESTIC_ENV:-}')"
+else
   ru=$(stat -c %U "$RESTIC_ENV")
   restic_as() { runuser -u "$ru" -- env HOME="$(getent passwd "$ru" | cut -d: -f6)" bash -c '. "$1" && shift && exec restic "$@"' _ "$RESTIC_ENV" "$@"; }
   if j=$(restic_as snapshots --no-lock --json 2>/dev/null); then
@@ -109,13 +117,35 @@ if [ -n "${RESTIC_ENV:-}" ]; then
   if [ "$(date +%u)" = 7 ]; then
     restic_as check --retry-lock 15m --read-data-subset=5% >/dev/null 2>&1 || fail "restic: check --read-data-subset=5% failed"
   fi
-else
-  note "restic: not set up, skipped"
 fi
+
+# ntfy <curl arguments>: as the token's user. It keeps trying for about two
+# minutes: after a reboot the check can run before the cluster's ntfy is up.
+# NTFY_RESOLVE (host:443:address) reaches ntfy at another address.
+ntfy() {
+  curl -fsS -m 20 --retry 5 --retry-delay "${RETRY_DELAY:-20}" --retry-all-errors \
+    ${NTFY_RESOLVE:+--resolve "$NTFY_RESOLVE"} -H "Authorization: Bearer $NTFY_TOKEN" "$@"
+}
 
 printf '%s\n' "${notes[@]}"
 if [ "${#fails[@]}" -eq 0 ]; then
   echo "all backups fresh"
+  [ "$DRY_RUN" = 1 ] && exit 0
+  # A token that no longer works would make the next alert silent, so it costs
+  # the ping. Reading the account posts nothing; ntfy answers a bad token with
+  # 200 and the role "anonymous", so the role is what tells.
+  role=""
+  [ -n "${NTFY_URL:-}" ] && [ -n "${NTFY_TOKEN:-}" ] && role=$(ntfy "$NTFY_URL/v1/account" | jq -r '.role // empty')
+  if [ -z "$role" ] || [ "$role" = anonymous ]; then
+    echo "FAIL: ntfy does not take the token, so an alert would not arrive: no ping sent" >&2
+    exit 1
+  fi
+  if [ -z "${HEARTBEAT_URL:-}" ]; then
+    echo "HEARTBEAT_URL not set: nobody notices if this check stops running" >&2
+  elif ! curl -fsS -m 20 --retry 5 --retry-delay "${RETRY_DELAY:-20}" --retry-all-errors -o /dev/null "$HEARTBEAT_URL"; then
+    echo "FAIL: could not ping HEARTBEAT_URL" >&2
+    exit 1
+  fi
   exit 0
 fi
 
@@ -124,12 +154,8 @@ printf 'FAIL: %s\n' "${fails[@]}" >&2
 if [ "$DRY_RUN" = 1 ]; then
   echo "(dry run: not posted to ntfy)" >&2
 elif [ -n "${NTFY_URL:-}" ] && [ -n "${NTFY_TOKEN:-}" ]; then
-  # NTFY_RESOLVE (host:443:address) reaches the Compose ntfy over the LAN:
-  # the tailnet rules let sirius reach homelab on port 6443 only.
-  curl -fsS -m 20 -o /dev/null ${NTFY_RESOLVE:+--resolve "$NTFY_RESOLVE"} \
-    -H "Authorization: Bearer $NTFY_TOKEN" \
-    -H "Title: Backup check failed on $(hostname)" -H "Priority: high" -H "Tags: warning" \
-    --data-binary "$msg" "$NTFY_URL/${NTFY_TOPIC:-homelab-backups}" \
+  ntfy -H "Title: Backup check failed on $(hostname)" -H "Priority: high" -H "Tags: warning" \
+    --data-binary "$msg" "$NTFY_URL/${NTFY_TOPIC:-homelab-backups}" >/dev/null \
     || echo "could not post to ntfy" >&2
 else
   echo "NTFY_URL or NTFY_TOKEN not set: not posted" >&2

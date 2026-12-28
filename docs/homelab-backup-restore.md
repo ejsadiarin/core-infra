@@ -212,8 +212,8 @@ flux get kustomization apps                         # Ready: the change was acce
 A backup nobody checks stops silently. A systemd timer on `sirius` checks
 every layer at 06:00 and posts to ntfy only when something is wrong. It runs
 on the host, with `k3s kubectl`, so it needs no image. ntfy runs in the
-cluster, so a check that cannot post is itself a sign: the phone's ntfy app
-shows the server unreachable.
+cluster, so it retries a post for about two minutes, and an outside check
+listens for its silence (the heartbeat, below).
 
 | Check | Fails when |
 |---|---|
@@ -236,17 +236,30 @@ order of work step 4):
 | Settings | `/etc/backup-check/env`, `root:root`, mode `600`: it holds the token. Not in Git |
 | ntfy login | User `backup-check`, **write-only** to `homelab-backups` and nothing else, with one token |
 
-Each layer that does not exist yet is skipped, not failed: CloudNativePG
-until its first `Cluster` appears, restic until `RESTIC_REPOSITORY` is set
-in the env file. Nothing has to be edited when they arrive, but each one's
-first run is its first test: read the journal that morning. The
-CloudNativePG times are read from the `Backup` objects, not from the
+CloudNativePG is skipped, not failed, until its first `Cluster` appears. A
+missing `RESTIC_ENV` fails the check; `RESTIC_ENV=skip` leaves restic out on
+purpose. The CloudNativePG times are read from the `Backup` objects, not from the
 `Cluster` status: with the Barman Cloud plugin, the `Cluster`'s
 `lastSuccessfulBackup` fields are deprecated and stop updating.
 
 The address is in the env file: `https://ntfy.lab.ejsadiarin.com`, the ntfy in
 the cluster (build guide, section 16.1). `NTFY_RESOLVE` was for the Compose
 ntfy and is no longer needed.
+
+**The heartbeat.** The check says nothing when all is well, so by itself a
+stopped timer, `sirius` being off or a revoked ntfy token looks the same as good
+news. When everything is fresh **and** ntfy still takes the token, it pings
+`HEARTBEAT_URL`. The service there emails when no ping came for a day, so it also
+emails when a backup is stale. Until `HEARTBEAT_URL` is set, the log says so and
+nothing listens.
+
+1. Make a free account at Healthchecks.io, with an email address you read, and
+   add a check: period 1 day, grace 2 hours. Copy its ping URL. It is a secret:
+   whoever has it can fake a ping.
+2. On `sirius`, `sudoedit /etc/backup-check/env` and add `HEARTBEAT_URL=<the URL>`.
+3. `sudo systemctl start backup-check`, and see the ping arrive on the site.
+4. Prove the email: `sudo systemctl disable --now backup-check.timer`, wait for
+   the email (about a day), then `sudo systemctl enable --now backup-check.timer`.
 
 Give the restic timer an `OnFailure=` unit that posts to the same topic, so
 a failed nightly is reported the same morning.
@@ -277,8 +290,9 @@ rm ~/backup-check.token && cd && rm -r ~/backup-check
 sudo systemctl daemon-reload && sudo systemctl enable --now backup-check.timer
 ```
 
-To change the script later, copy the new `backup-check` to
-`/usr/local/bin/` the same way; the env file stays.
+To change the script later, use the installer in 2.5; the env file stays.
+`scripts/backup-check/test-backup-check` tests the script against a made-up
+cluster and ntfy: run it after a change.
 
 **Verify**
 
