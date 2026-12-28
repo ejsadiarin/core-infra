@@ -71,12 +71,14 @@ spec:
     kubeScheduler: {enabled: false}
     kubeEtcd: {enabled: false}
     defaultRules:
+      sources: {etcd: {enabled: true}}
       groups:
         etcd: {enabled: true}
         kubernetes-system-scheduler: {enabled: true}
         kubernetes-system-controller-manager: {enabled: true}
         kube-scheduler.rules: {enabled: true}
     defaultDashboards:
+      sources: {etcd: {enabled: true}}
       dashboards:
         etcd: {enabled: true}
         scheduler: {enabled: true}
