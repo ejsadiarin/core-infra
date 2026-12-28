@@ -23,7 +23,7 @@ spec:
         runAsNonRoot: true
       containers:
         - name: journal
-          image: ghcr.io/ejsadiarin/coreban-api:sha-37ec749
+          image: ghcr.io/ejsadiarin/coreban-api:sha-88ace68
           args: ["./coreban-api", "journal"]
           envFrom:
             - secretRef: {name: coreban-api}    # DATABASE_URL (the pooler); it ignores the rest
