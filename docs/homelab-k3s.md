@@ -4249,8 +4249,8 @@ notify by email, never through ntfy.
 
 **When an email comes:** `ssh sirius` first. If it doesn't answer: power, network,
 Tailscale. If it does, for `homelab-alerts`: `kubectl -n monitoring get pods`; for
-`homelab-backups`: `journalctl -u backup-check -n 30` on `sirius`. The site
-shows when the check is up again. Planned work that stops `sirius` for more than 6 minutes sends
+`homelab-backups`: `journalctl -u backup-check -n 30` on `sirius`. A second
+email says when the check is up again. Planned work that stops `sirius` for more than 6 minutes sends
 the email too: expect it. Pausing the check beforehand doesn't help, because the next
 ping, within a minute or two, un-pauses it.
 
