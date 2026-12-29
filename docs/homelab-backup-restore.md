@@ -485,8 +485,8 @@ the deletion: they take space, and no note shows them.
 
 ### 2.7 Prove the scripts on another machine
 
-**Passed on `drill` on 2026-12-29/30, every check in the table but the last** (run log).
-Left: a full `,backup-now` on production. Before that, the scripts passed
+**Passed on 2026-12-29/30, every check in the table** (run log), the last one being a full
+`,backup-now` on production: `ALL GOOD` in 16 minutes. Before that, the scripts passed
 `test-backup-jobs` in Debian 13, Ubuntu 24.04 and Fedora containers. **Installed on `sirius`
 and `homelab` on 2026-12-29**; all four file jobs ran by their timers in the night of
 2026-12-30, each `BACKUP OK`.
