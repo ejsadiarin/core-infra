@@ -108,7 +108,7 @@ fi
 
 echo
 say "age of every cluster backup:"
-if ENV_FILE=/dev/null KUBECTL=kubectl DRY_RUN=1 "$here/backup-check/backup-check"; then :; else failed=1; fi
+if ENV_FILE=/dev/null RESTIC_ENV=skip KUBECTL=kubectl DRY_RUN=1 "$here/backup-check/backup-check"; then :; else failed=1; fi
 
 echo
 if [ "$failed" = 0 ]; then echo "ALL GOOD"; else echo "SOMETHING FAILED: see the FAIL lines above"; fi
