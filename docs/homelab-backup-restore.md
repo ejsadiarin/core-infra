@@ -479,8 +479,9 @@ the deletion: they take space, and no note shows them.
 `backup-credentials` passed `test-backup-jobs` in Debian 13, Ubuntu 24.04 and Fedora
 containers, with a repository and an "R2" of their own and a stand-in for systemd;
 the Feed's and the settings' proofs also ran against production, read-only. Never run
-since the change: a real systemd timer from the new `install`, a full `,backup-now`,
-and `homelab-restore`, whose files step now takes the machine names from `jobs`.
+since the change: a full `,backup-now`, and `homelab-restore`, whose files step now takes
+the machine names from `jobs`. **Installed on `sirius` and `homelab` on 2026-12-29**: the daily
+check passed there, started by hand; the jobs' first run by their timers is the night of 2026-12-30.
 
 Do it on `drill`, after a restore (4.4's sample is enough), so there are real photos and
 a real vault to back up. **It must never write to production's repository**, so it
