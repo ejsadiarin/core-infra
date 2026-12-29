@@ -4252,7 +4252,7 @@ Tailscale. If it does, for `homelab-alerts`: `kubectl -n monitoring get pods`; f
 `homelab-backups`: `journalctl -u backup-check -n 30` on `sirius`. The site
 shows when the check is up again. Planned work that stops `sirius` for more than 6 minutes sends
 the email too: expect it. Pausing the check beforehand doesn't help, because the next
-ping, within a minute, un-pauses it.
+ping, within a minute or two, un-pauses it.
 
 **Set up**, or again after losing the account or a token:
 
@@ -4367,10 +4367,11 @@ spec:
           annotations: {summary: Test alert from the homelab}
 YAML
 # within a minute: a notification on the ntfy "alerts" topic
-kubectl -n monitoring delete vmrule test-alert   # then a "resolved" one
+kubectl -n monitoring delete vmrule test-alert   # up to 10 minutes later: "resolved"
 ```
 
-Then the dead-man check. Healthchecks.io should show a ping every minute.
+Then the dead-man check. Healthchecks.io should show a ping every
+minute or two.
 Scale Alertmanager to zero and wait for the email:
 
 ```sh
