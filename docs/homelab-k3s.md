@@ -41,7 +41,7 @@ of it: it grows the cluster once a third machine, `zolt`, exists.
 | 6 | `coredb` into CloudNativePG, then the coregateway stack (vault worker and journal on `sirius`), then ntfy | **CORE moved 2026-12-23**: 15.8 and 15.1–15.6 are done. So are 15.7 (2026-12-24) and 3.2 step 4 (2026-12-25). ntfy (16.1) followed on 2026-12-25: **step 6 is done** | Moves those services and their database: a short CORE outage at the database move; `homelab`'s vault becomes a receive-only copy |
 | 7 | Immich, library copied to `sirius` | **Moved 2026-12-25**, straight to v4.0.1 ([`immich-migration.md`](./immich-migration.md), "What was done"). Left: the Compose copy's removal after two weeks | An hour of Immich downtime |
 | 8 | Glance, BentoPDF, then Gitea | Sections 16.2–16.4. **Done 2026-12-28**: Gitea moved on 2026-12-26, Glance and BentoPDF on 2026-12-28 | Each is down for minutes; their `*.local` names stop |
-| 9 | The first full restore drill, then operate | **The drill passed 2026-12-26**, by hand and then by `homelab-restore` ([`homelab-backup-restore.md`](./homelab-backup-restore.md), its run log). Section 17 (monitoring) runs since 2026-12-29; left there: the alerts' secrets, by the owner (17.3). Section 19 (upgrades): the k3s part runs since the same day; left: installing the Renovate app | No: the drill runs on a separate machine |
+| 9 | The first full restore drill, then operate | **The drill passed 2026-12-26**, by hand and then by `homelab-restore` ([`homelab-backup-restore.md`](./homelab-backup-restore.md), its run log). Section 17 (monitoring) runs since 2026-12-29; left there: the alerts' secrets, by the owner (17.3), who makes the backup check's heartbeat in the same visit to Healthchecks.io. Section 19 (upgrades): the k3s part runs since the same day; left: installing the Renovate app | No: the drill runs on a separate machine |
 | 10 | Empty `homelab`'s Compose | Section 16.5 | Traefik and every `*.local` name stop; the old copies of the moved data on `homelab` are deleted |
 
 Step 10 ends the migration: every service runs on the two nodes, and
@@ -577,7 +577,7 @@ findmnt /mnt/Storage1                      # only if drives are attached: mounte
 | What | On `sirius` | Who uses it |
 |---|---|---|
 | `~/vault` (pages in `~/vault/core`, the journal in `~/vault/Personal/Journal` and `~/vault/assets`) | Local disk, owned `1000:1000` | Syncthing; `coreban-vault-worker` (`~/vault/core`) and `coreban-journal` (the journal) through `hostPath` volumes (section 15.4) |
-| The restic job (`,backup-homelab`, its env file, the timer): backs up the Immich library and `~/vault` | Same paths as on `homelab` today. The script lives under `~/vault`, so Syncthing brings it | The host's systemd timer, not the cluster |
+| The restic jobs: the Immich library, `~/vault` and the Feed's files, plus the daily check of every backup | Scripts in `/usr/local/lib/homelab-backup`, from this repository; credentials in `~/services/restic` | The host's systemd timers, not the cluster ([`homelab-backup-restore.md`](./homelab-backup-restore.md) section 2.5) |
 | `~/.password-store` | **Not copied** (2026-12-23): it is out of date and no longer used. It stays on `homelab`, inside the restic backup | Nobody |
 | The Immich library | `/home/ejs/services/immich/library` | Immich, through a static volume ([`immich-migration.md`](./immich-migration.md)) |
 
@@ -619,41 +619,27 @@ Accept the existing vault folder at `/home/ejs/vault`, with the same folder
 ID, as **Send & Receive**. Wait for **Up to Date**. Until step 4, `homelab`
 stays an ordinary peer: Compose's coreban still writes there.
 
-**2. restic.** `,backup-homelab` already backs up `/home/ejs/vault` (its
-`VAULT` target; checked 2026-12-13). Add one exclude it lacks,
-`--exclude /home/ejs/vault/.stversions` (Syncthing's old versions on
-`homelab`, step 4). The script is synced, so `homelab` and `sirius` run the
-same list, and `homelab`'s job backs up its up-to-date copy of the vault
-until `sirius` takes over. restic encrypts before anything leaves the
-machine. Run it once on `homelab` and check the snapshot:
+**2. restic.** Three jobs run on `sirius` every night: `backup-photos`,
+`backup-vault` and `backup-feed`, and at 06:00 `backup-check` looks at every
+backup. They come from this repository, and restic encrypts before anything
+leaves the machine. [`homelab-backup-restore.md`](./homelab-backup-restore.md)
+section 2.5 is the whole of it; in short, on the laptop, then on `sirius`:
 
 ```sh
-,backup-homelab        # "[SUCCESS] Restic backup successful."
-,verify-backup         # "ALL … CHECKS PASSED"
+scripts/,backup-install sirius                               # orion: copies and installs, and says what is missing
+bash ~/backup-install/backup-credentials restic              # sirius: the four values, from the off-site store
+bash ~/backup-install/backup-credentials feed                # sirius: a read-only R2 token (2.6 there)
+sudo bash ~/backup-install/backup-credentials check          # sirius: the ntfy token and the heartbeat's URL (2.3 there)
+scripts/,backup-install sirius                               # orion: again, now everything is there
 ```
 
-On `sirius`, create `,backup-homelab`'s env files at the same paths
-(`~/services/restic/`), owned by `ejs`, mode `0600`, typing the values from
-the off-site store: there is no SSH between the servers, and RESTORE.md
-section 3.2 does the same. Put its values in the off-site
-store (section 2) as well. Install the timer from
-[`immich-restore-drill.md`](./immich-restore-drill.md) section 12 on `sirius`
-right after the Immich cutover ([`immich-migration.md`](./immich-migration.md)
-section 6), once the library is there. `homelab` has no timer: run the job there by hand,
-as today, until that guide's decommission step retires it. The first run from
-`sirius` reads the whole library once, because restic finds its previous
-snapshot by host name; nothing is uploaded twice.
+There is no SSH between the servers, so credentials are typed on each one,
+never copied across. Keep the values in the off-site store (section 2).
 
-**Since 2026-12-25** three jobs from this repository do this instead of
-`,backup-homelab` ([`homelab-backup-restore.md`](./homelab-backup-restore.md)
-section 2.5). The rest of this step is how it was before.
-
-`~/.password-store` is not copied to `sirius`: it is out of date and no
-longer used (decided 2026-12-23). `,backup-homelab` keeps backing it up from
-`homelab` (it is one of the job's targets, in snapshot `c6105444` of
-2026-12-23). When the job moves to `sirius`, that target does not exist
-there: drop it from the list `sirius` runs, or the run reports the missing
-path. The snapshots from `homelab` keep the old store.
+How it was before: until 2026-12-25, `,backup-homelab`, a script in the vault, did
+this by hand from `homelab`; its snapshots stay in the repository, without tags.
+`~/.password-store` was one of its targets (in snapshot `c6105444` of 2026-12-23).
+It is out of date, no longer used, and not backed up any more.
 
 Done 2026-12-23 (order of work step 5): Syncthing `2.2.0` on `sirius`, the
 vault **Up to Date** there as Send & Receive; `~/services/restic/` on
@@ -691,7 +677,7 @@ order of work, and each has its own check:
 |---|---|---|
 | Step 5 | 1 and 2 | `ssh sirius 'systemctl is-active syncthing@ejs; stat -c "%u:%g" ~/vault ~/vault/core'` prints `active` and `1000:1000` twice; the vault folder is **Up to Date** in every device's Syncthing UI; `sirius`'s restic env files exist, `0600`; `,verify-backup` passes on `homelab` after the run with the new exclude |
 | Step 6 (15.8 step 6) | 3 and 4 | The vault worker and `coreban-journal` run on `sirius`; on `homelab` the folder is **Receive Only**, with versioning on |
-| Step 7 (the Immich cutover) | 2's timer | `ssh sirius 'systemctl list-timers backup-homelab.timer'` shows the next run tonight |
+| Step 7 (the Immich cutover) | 2's timers | `ssh sirius 'systemctl list-timers "backup-*"'` shows the photos, the vault, the Feed and the check, all with a next run |
 
 ---
 
@@ -3504,11 +3490,12 @@ the pod is ready, about a minute:
 - `network-policies/coreban-api.yaml`: the rule for the nodes becomes one for
   the pods with `app: ntfy` in the namespace `ntfy`, port 2586.
 - On `sirius`, `/etc/backup-check/env`: `NTFY_URL=https://ntfy.lab.ejsadiarin.com`,
-  and delete `NTFY_RESOLVE`.
+  and delete `NTFY_RESOLVE`. Since 2026-12-29 `sudo backup-credentials check` writes
+  this file, and asks only for what is missing.
 - On the phone: the ntfy app's server becomes `https://ntfy.lab.ejsadiarin.com`,
   same user, and the topics are subscribed again. Tailscale must be on.
-- In `,backup-homelab` (the owner edits it): its ntfy address becomes
-  `https://ntfy.lab.ejsadiarin.com`. It posts to the topic `backups`.
+- The failure alert of the nightly jobs (`backup-alert`) uses the same address. On a
+  machine without the check's token it posts to the topic `backups`.
 
 **4. Remove the Compose container**, once the Verify below passes and
 `ntfy-data` has a Longhorn backup: `docker compose down` in `~/services/ntfy` on
@@ -3527,8 +3514,8 @@ kubectl -n ntfy exec deploy/ntfy -- ntfy access           # the same users and r
 curl -sN -m 130 -u <user> https://ntfy.lab.ejsadiarin.com/coreban-test/json
 ```
 
-Anonymous users may write to the topic `backups`: `,backup-homelab` uses it.
-Keep the rule while it does.
+Anonymous users may write to the topic `backups`: `backup-alert` on `homelab`, which
+has no token, uses it. Keep the rule while a backup job runs there.
 
 ### 16.2 Glance
 
@@ -4131,10 +4118,18 @@ The Compose files and Traefik's `acme.json` stay in `core-infra`'s checkout:
 they are the way back to Compose. In `core-infra`, add a note to each moved
 app's Compose folder that it is retired, with the section that moved it.
 
-**4. restic.** `,backup-homelab` lists `~/services` folders that are now
-empty or gone (`traefik`, `gitea`, `ntfy`, `glance`, `bentopdf`,
-`coregateway`). The cluster's backups cover them now: take them out of its
-targets (the owner edits the script). Its run on `sirius` must still pass.
+**4. restic.** `backup-settings` on `homelab` exists only for Compose, and it
+stops as soon as one of its folders is gone, so it ends with this step. Run it
+once more by hand before step 3 (`backup-settings`: `BACKUP OK`), then delete
+`homelab`'s `settings` line from `scripts/backup-check/jobs`, push, and take the job off:
+
+```sh
+scripts/,backup-install homelab sirius   # orion: homelab's jobs go; sirius's check stops expecting them
+```
+
+Its old snapshots stay in the repository. If something on `homelab` still needs a
+nightly copy, keep the line and list only those paths. Nothing else in the
+backups names `homelab`.
 
 **5. Docker stays installed** on `homelab`, with nothing running and
 nothing restarting at boot: `scripts/coredb-restore.sh` runs `pg_restore`
@@ -4237,7 +4232,15 @@ metrics port, for example CloudNativePG's 9187.
 
 ### 17.3 Alerts to ntfy, and a dead-man check
 
-Create the Healthchecks.io check first (below). Then, on `orion`, one command makes
+**Two checks at Healthchecks.io, not one.** They listen for different things, and each
+has its own ping URL. Make both in one visit, and don't mix the URLs up:
+
+| Check | Period, grace | Pinged by | Its URL goes to |
+|---|---|---|---|
+| `homelab-alerts` | 1 minute, 5 minutes | Alertmanager's Watchdog, every minute | `make-alert-secrets`, below |
+| `homelab-backups` | 1 day, 2 hours | `backup-check`, once a day, when every backup is fresh | `sudo backup-credentials check` on `sirius` ([`homelab-backup-restore.md`](./homelab-backup-restore.md) section 2.3) |
+
+Create `homelab-alerts` first. Then, on `orion`, one command makes
 the two ntfy logins (each can only write to its topic), asks for the check's ping
 URL, and writes both Secrets, encrypted:
 
@@ -4396,7 +4399,7 @@ worth bringing back: they watch the cluster from outside it.
 | Longhorn volumes | `RecurringJob nightly-b2` | `…/longhorn` | Nightly, keep 14 |
 | Longhorn's volume records | `RecurringJob nightly-system` (section 10.2) | `…/longhorn` | Nightly, keep 7 |
 | Immich database | CloudNativePG + Barman Cloud plugin | `…/cnpg/immich` | Continuous WAL, daily base |
-| Immich media | restic, `backup-photos` on `sirius` ([`homelab-backup-restore.md`](./homelab-backup-restore.md) section 2.5) | Existing restic bucket | 03:00 |
+| Immich media | restic, `backup-photos`, on `sirius` today ([`homelab-backup-restore.md`](./homelab-backup-restore.md) section 2.5) | Existing restic bucket | 03:00 |
 | `~/vault` | Syncthing copies on the laptop, the phone and `homelab` (receive-only, 90 days of versions); restic, `backup-vault` on `sirius` | Those devices; the restic bucket | Syncthing continuous; restic at 03:40 |
 | coreban attachments | rclone from R2 to `sirius`, then restic: `backup-feed` ([`homelab-backup-restore.md`](./homelab-backup-restore.md) section 2.6) | The restic bucket | 04:00 |
 | `coredb` | CloudNativePG + Barman Cloud plugin, as for Immich (on Neon: Neon's own history); plus the gateway's own `pg_dump`, last three kept ([`coredb-backup-restore.md`](https://github.com/ejsadiarin/coregateway/blob/main/docs/deploy/coredb-backup-restore.md)) | `…/cnpg/coredb`; PVC `coregateway-backups`, so also in Longhorn's B2 backup | Continuous WAL, daily base; `pg_dump` nightly 02:00 Asia/Manila, and **Back up now** |
@@ -4406,6 +4409,12 @@ worth bringing back: they watch the cluster from outside it.
 To start all of it by hand, before a risky change: `,backup-now`
 ([`homelab-backup-restore.md`](./homelab-backup-restore.md) section 2.4).
 
+**The restic jobs, the check and `,backup-now` are tied to no machine** (since
+2026-12-29). `scripts/backup-check/jobs` says which machine runs what;
+`scripts/,backup-install` puts that in place; `backup-credentials` gives a machine its
+passwords and tokens. Sections 2.3 to 2.5 there have the steps, and 2.7 how to prove
+it on a drill machine, which **has not been done yet**.
+
 **Known gaps.** The first two are about the restic job (2026-12-13), the third
 about the Feed (2026-12-23). None blocks the migration:
 
@@ -4413,13 +4422,14 @@ about the Feed (2026-12-23). None blocks the migration:
    with an alert ([`homelab-backup-restore.md`](./homelab-backup-restore.md)
    section 2.5), replace `,backup-homelab`.
 2. **Nothing is ever deleted from the repository.** There is no
-   `restic forget`: 87 snapshots on 2026-12-13, growing with every run. Once
-   the timer runs on `sirius`, add a weekly prune to the job:
+   `restic forget`: 87 snapshots on 2026-12-13, growing with every run. With
+   the owner, add a weekly prune, on one machine only:
    `restic forget --keep-daily 14 --keep-weekly 8 --keep-monthly 12 --prune`,
    then `restic check`. Old snapshot groups from before the current
    target list (for example one from 2024 with only `~/wizardry`) are
-   pruned by the same rule, so look at `restic snapshots` once before the
-   first run.
+   pruned by the same rule, and snapshots are grouped by machine and folder, so a
+   job that moved to another machine keeps two sets. Look at `restic snapshots`
+   once before the first run.
 3. **The Feed's images and videos had no backup.** Closed on 2026-12-27:
    `backup-feed` ([`homelab-backup-restore.md`](./homelab-backup-restore.md)
    section 2.6).
@@ -4729,7 +4739,9 @@ minutes, not for the hour the `homelab` reset takes.
 directory, Docker, the vault's receive-only copy, `/var/lib/longhorn` and
 `/opt/local-path-provisioner` stay. Never reinstall the OS for this.
 Nothing irreplaceable should be on `homelab` by now: Immich, the vault and
-restic live on `sirius` (section 3.2). Check before you start:
+their restic jobs live on `sirius` (section 3.2). If `scripts/backup-check/jobs` still
+has a line for `homelab`, that job goes on after the reset: its files stay. Check
+before you start:
 
 ```sh
 kubectl get pods -A -o wide --field-selector spec.nodeName=homelab   # no Immich, vault worker or coreban-journal
@@ -4920,6 +4932,7 @@ Then stop one server for a minute (`sudo systemctl stop k3s` on `zolt`):
 | VictoriaMetrics | Nothing: it finds servers by their label | Section 17.2 |
 | CoreDNS | Nothing needed; `replicaCount: 3` is optional | Section 5.4 |
 | Immich, `coreban-vault-worker`, `coreban-journal` | Nothing: they stay pinned to `sirius`, where their data is. Three servers keep the cluster running without `sirius`, not those services | Section 1 |
+| The nightly file backups | Nothing: they stay with their files. If `zolt` is to hold any of them, change its line in `scripts/backup-check/jobs` and follow [`homelab-backup-restore.md`](./homelab-backup-restore.md) section 2.5, "A new machine, or a job that moves" | Section 18 |
 | `coreban-api` and the other stateless services | Spread across the three nodes | [#180](https://github.com/ejsadiarin/coregateway/issues/180) |
 
 Check every Longhorn volume shows three healthy replicas, and

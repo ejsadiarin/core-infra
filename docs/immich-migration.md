@@ -935,7 +935,7 @@ them through Compose Immich.
 
 | Data | Covered by |
 |---|---|
-| Everything under `<LIBRARY_PATH>` | The restic job, now on `sirius` (main guide, section 3.2). The path is the same as on `homelab`, so the target list does not change |
+| Everything under `<LIBRARY_PATH>` | `backup-photos`, every night on `sirius` ([`homelab-backup-restore.md`](./homelab-backup-restore.md) section 2.5) |
 | Database, continuous | CloudNativePG to `b2://<B2_CLUSTER_BUCKET>/cnpg/immich`, 30-day retention, point-in-time recovery |
 | Database, portable dump | Immich's nightly job still writes into `library/backups`, which restic carries offsite |
 
@@ -960,7 +960,8 @@ database drill (section 7) once before decommissioning Compose.
 After two weeks without problems, one successful restic run **from
 `sirius`**, one successful CNPG backup and one passed database drill:
 
-0. Stop backing up from `homelab`, so one machine backs up the library, not
+0. (Done 2026-12-25: `,backup-homelab` is retired, and `backup-photos` runs on `sirius` only.)
+   Stop backing up from `homelab`, so one machine backs up the library, not
    two: it has no timer (2026-12-13), so stop running `,backup-homelab` there
    by hand (and if a timer was added since,
    `sudo systemctl disable --now backup-homelab.timer`). Remove the move's

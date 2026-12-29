@@ -124,21 +124,33 @@ phone through ntfy. No message means everything is fresh, once `HEARTBEAT_URL` i
 |---|---|---|
 | Databases: CORE, Immich, Gitea | CloudNativePG | All the time, plus a full copy each night |
 | Volumes: ntfy, Gitea's files, CORE's dumps | Longhorn | 02:30 |
-| Photos and videos | restic, from `sirius` | 03:00 |
-| Settings of what is still on Compose | restic, from `homelab` | 03:20 |
-| The vault | restic, from `sirius` | 03:40 |
-| Images and videos in CORE's Feed | rclone from Cloudflare R2 to `sirius`, then restic | 04:00 |
+| Photos and videos | `backup-photos` (restic), on `sirius` | 03:00 |
+| Settings of what is still on Compose | `backup-settings` (restic), on `homelab` | 03:20 |
+| The vault | `backup-vault` (restic), on `sirius` | 03:40 |
+| Images and videos in CORE's Feed | `backup-feed` (rclone from Cloudflare R2, then restic), on `sirius` | 04:00 |
 | **Check that all of it is fresh** | `backup-check`, on `sirius` | 06:00 |
 | Everything else: manifests, settings, secrets (encrypted) | This repository | Every push |
 
+**Which machine does what is one file, [`jobs`](scripts/backup-check/jobs).** The scripts
+themselves run on any machine with the files, the tools and the credentials:
+
+```sh
+scripts/,backup-install --status    # are the machines up to date? Changes nothing
+scripts/,backup-install             # install or update them all: after a change in scripts/backup-check
+backup-credentials restic           # on a new machine: also "feed", and "check" with sudo
+```
+
+Moving a job or adding a machine: [2.5](docs/homelab-backup-restore.md#25-files-every-night-photos-vault-feed-settings).
+
 ### Back up now
 
-Before anything risky, on `orion`:
+Before anything risky, on any machine with a kubeconfig of the cluster and SSH to the
+servers (`orion`):
 
 ```sh
 scripts/,backup-now                 # everything, files included
 scripts/,backup-now --no-restic     # databases and volumes only: quicker
-scripts/,backup-now --check         # start nothing: is every cluster backup fresh?
+scripts/,backup-now --check         # start nothing: is every backup fresh?
 ```
 
 ### Restore
@@ -180,7 +192,7 @@ scripts/restore/homelab-verify --mode real                # and every photo: abo
 | Something fails | [Troubleshooting](docs/homelab-backup-restore.md#9-troubleshooting) |
 | When we last practised, and how it went | [Run log](docs/homelab-backup-restore.md#run-log) |
 | Only Immich | [`immich-k3s-backup-restore.md`](docs/immich-k3s-backup-restore.md) |
-| The scripts | [`restore/`](scripts/restore), [`backup-check/`](scripts/backup-check), [`,backup-now`](scripts/,backup-now) |
+| The scripts | [`restore/`](scripts/restore), [`backup-check/`](scripts/backup-check), [`,backup-now`](scripts/,backup-now), [`,backup-install`](scripts/,backup-install) |
 
 ## Layout
 
@@ -189,7 +201,7 @@ scripts/restore/homelab-verify --mode real                # and every photo: abo
 | `clusters/` | Flux entry points: `homelab`, and `drill` for the restore drill |
 | `infrastructure/` | The platform: Cilium, CoreDNS, cert-manager, Longhorn, CloudNativePG, the Gateways |
 | `apps/` | What runs on the cluster |
-| `scripts/` | `,core-status`, `,backup-now`, `backup-check`, `restore`, `check-docs` |
+| `scripts/` | `,core-status`, `,backup-now`, `,backup-install`, `backup-check`, `restore`, `check-docs` |
 | Other folders | One per Compose service. Several no longer run |
 
 Secrets are `*.sops.yaml`

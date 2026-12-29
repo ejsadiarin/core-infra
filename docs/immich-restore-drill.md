@@ -507,6 +507,11 @@ anything the server no longer has.
 Found while preparing this drill. None blocks the drill; each one weakens a
 real recovery.
 
+> **Gap 1 is closed since 2026-12-25; don't install the timer below.** The nightly
+> jobs of [`homelab-backup-restore.md`](./homelab-backup-restore.md) section 2.5
+> replaced `,backup-homelab`, on any machine. The daily check there also reads 5 % of
+> the data every Sunday, which covers gap 4.
+
 1. **The backup does not run on its own.** `homelab` has no cron job and no
    timer for it. A systemd timer at 03:00 fixes that, and also puts the file
    backup one hour after Immich's 02:00 database dump, which is the right

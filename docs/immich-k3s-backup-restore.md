@@ -60,7 +60,8 @@ file that any Postgres 19 with VectorChord can load.
 
 The library's backup runs on `sirius`:
 [`backup-photos`](../scripts/backup-check/backup-photos), every night and by hand
-(`backup-photos`; `backup-photos --check` only checks). It then checks itself:
+(`backup-photos`; `backup-photos --check` only checks). Which machine it runs on is a
+line in [`jobs`](../scripts/backup-check/jobs). It then checks itself:
 every file on disk is in the snapshot, and 40 random originals come back from
 B2 identical. How it is installed, and how it reports a failure:
 [`homelab-backup-restore.md`](./homelab-backup-restore.md) section 2.5.
@@ -94,7 +95,7 @@ ssh sirius 'ls -lt ~/services/immich/library/backups | head -2'
 #    immich-db-backup-<today>T020000-...-pg19.x.sql.gz, about 60 MB
 
 # 5. Last night's restic run happened
-ssh sirius 'source ~/services/restic/restic-env && sudo -E restic snapshots --latest 1'
+ssh sirius '. ~/services/restic/restic-env && restic --no-lock snapshots --host sirius --tag photos --latest 1'
 #    a snapshot from today, 03:00
 ```
 
@@ -318,7 +319,7 @@ For files deleted or damaged on disk while the database is intact. On
 
 ```sh
 source ~/services/restic/restic-env
-sudo -E restic snapshots                               # pick one from before the damage
+sudo -E restic snapshots --host sirius --tag photos    # pick one from before the damage
 SNAP=<snapshot ID>
 
 # Everything:
@@ -381,9 +382,10 @@ of [`homelab-backup-restore.md`](./homelab-backup-restore.md) section 5, which b
    ```
 
 7. **Put the backup back.** The restic credentials and the timer lived on
-   the dead disk. Take them from the off-site store (main guide, section 2)
-   and reinstall them (main guide, section 3.2 step 2), then run one backup
-   the same day.
+   the dead disk. [`homelab-backup-restore.md`](./homelab-backup-restore.md) section 2.5, "A new machine, or a
+   job that moves": `backup-credentials` asks for the values in the off-site
+   store, `,backup-install` puts the jobs back. Then run `backup-photos` the
+   same day.
 
 Longhorn, `coredb` and the vault: [`homelab-backup-restore.md`](./homelab-backup-restore.md) section
 5.2.
@@ -504,7 +506,7 @@ Restores one album to a scratch folder and compares it with the live files.
 # sirius
 source ~/services/restic/restic-env
 ALBUM=/home/ejs/services/immich/library/library/admin/2024      # any folder
-sudo -E restic restore latest --target /tmp/restic-drill --include "$ALBUM" --verify
+sudo -E restic restore latest --host sirius --tag photos --target /tmp/restic-drill --include "$ALBUM" --verify
 sudo diff -rq "$ALBUM" "/tmp/restic-drill$ALBUM" && echo "identical"
 sudo rm -rf /tmp/restic-drill
 ```

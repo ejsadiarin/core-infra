@@ -15,7 +15,7 @@ that can destroy data starts with a hostname guard. **Agents: read
 | [`immich-k3s-backup-restore.md`](./immich-k3s-backup-restore.md) | Immich in depth: database recovery (6.2), library restore (6.3), checks (8) |
 | [`coredb-backup-restore.md`](https://github.com/ejsadiarin/coregateway/blob/main/docs/deploy/coredb-backup-restore.md) | The gateway's own `pg_dump` files |
 | [`coreban-vault.md`](https://github.com/ejsadiarin/coregateway/blob/main/docs/deploy/coreban-vault.md) | The vault worker. **Its rule for agents applies here too** |
-| [`immich-restore-drill.md`](./immich-restore-drill.md) | The Compose-era drill, and the restic timer (section 12) |
+| [`immich-restore-drill.md`](./immich-restore-drill.md) | The Compose-era drill. Its section 12 (a timer for `,backup-homelab`) is replaced by 2.5 here |
 
 - [For agents running this procedure](#for-agents-running-this-procedure)
 - [1. The design](#1-the-design)
@@ -41,7 +41,8 @@ that can destroy data starts with a hostname guard. **Agents: read
    written. In a drill, no command runs on `sirius` or `homelab` except
    reads that the owner approved.
 3. **A drill never writes to production's backups or names.** No
-   `restic backup`, `forget` or `prune`; no CloudNativePG archiving; no
+   `restic backup`, `forget` or `prune` **on production's repository** (2.7 uses
+   one of its own); no `,backup-now`; no CloudNativePG archiving; no
    Longhorn recurring jobs; no etcd snapshots to the `etcd/` folder; no
    change to the `k3s.lab` or `*.lab` records; no tailnet routes advertised
    (`tailscale set --advertise-routes`); no `cloudflared`; no Syncthing.
@@ -74,7 +75,7 @@ that can destroy data starts with a hostname guard. **Agents: read
 | Databases, second copy | Logical dumps | The gateway's `pg_dump`; Immich's nightly dump | Longhorn volume `coregateway-backups`; `library/backups` | Nightly | 3; 14 | A day |
 | Volumes | Every Longhorn volume (ntfy, gateway dumps, Gitea, Grafana, ML cache) | Longhorn backups | `…/longhorn` | 02:30 | 14 | A day |
 | Volume records | Longhorn's PVs, PVCs, volumes, recurring jobs | Longhorn system backup | `…/longhorn` | 03:15 | 7 | A day |
-| Feed attachments | Images and videos in coreban's Feed | rclone from R2 to `sirius`, then restic (`backup-feed`, 2.6) | The restic bucket | 04:00 | Until pruned | A day |
+| Feed attachments | Images and videos in coreban's Feed | rclone from R2 to a folder, then restic (`backup-feed`, 2.6) | The restic bucket | 04:00 | Until pruned | A day |
 | Immich library, on `sirius` | Every file | restic (`backup-photos`, 2.5) | The restic bucket | 03:00 | Until pruned | A day (the phone keeps new photos) |
 | Vault, on `sirius` | `~/vault` | restic (`backup-vault`, 2.5) | The restic bucket | 03:40 | Until pruned | A day; Syncthing's other copies hold less |
 | Compose settings, on `homelab` | Settings files of Traefik, Glance and BentoPDF, and the old Compose files | restic (`backup-settings`, 2.5) | The restic bucket | 03:20 | Until pruned | A day |
@@ -146,9 +147,10 @@ so every drill tests the procedure a real loss would use.
 | `coredb` | [`homelab-k3s.md`](./homelab-k3s.md) section 15.8 |
 | `gitea-db` | [`homelab-k3s.md`](./homelab-k3s.md) section 16.4 |
 | Every database's recovery form | Section 2.2 below |
-| restic on `sirius` | [`homelab-k3s.md`](./homelab-k3s.md) section 3.2 step 2 |
+| The restic jobs, on any machine | Section 2.5 below; the Feed's token, 2.6 |
 | The daily check | Section 2.3 below |
 | All of it at once, by hand | Section 2.4 below |
+| Proving the scripts on another machine | Section 2.7 below |
 
 ### 2.2 Databases are kept in their recovery form
 
@@ -207,9 +209,9 @@ flux get kustomization apps                         # Ready: the change was acce
 
 ### 2.3 The daily backup check
 
-A backup nobody checks stops silently. A systemd timer on `sirius` checks
-every layer at 06:00 and posts to ntfy only when something is wrong. It runs
-on the host, with `k3s kubectl`, so it needs no image. ntfy runs in the
+A backup nobody checks stops silently. A systemd timer checks every layer at
+06:00 and posts to ntfy only when something is wrong. It runs on the machine that
+`scripts/backup-check/jobs` names (`sirius`), on the host, so it needs no image. ntfy runs in the
 cluster, so it retries a post for about two minutes, and an outside check
 listens for its silence (the heartbeat, below).
 
@@ -220,18 +222,17 @@ listens for its silence (the heartbeat, below).
 | Gateway dumps | The newest finished dump of `coredb` in the gateway's `/backups`, nightly or manual, is older than 26 hours. The volume's own check below says nothing about the dumps in it |
 | Longhorn volumes | Any volume's newest backup is older than 26 hours (`kubectl -n longhorn-system get backups.longhorn.io`) |
 | Longhorn system | No `SystemBackup` in state `Ready` newer than 26 hours |
-| restic | The newest snapshot of any 2.5 job (`photos`, `vault`, `feed`, `settings`) is older than 26 hours |
+| restic | For any line in `jobs`: the newest snapshot of that job **from that machine** is older than 26 hours. A copy made by hand somewhere else doesn't count |
 | restic data | Sundays only: `restic check --read-data-subset=5%` fails |
 
-It lives in `core-infra/scripts/backup-check`: the script, its unit and
-timer, and `env.example`. Installed on `sirius` on 2026-12-22 (build guide,
-order of work step 4):
+It lives in `core-infra/scripts/backup-check`, with the jobs of 2.5, and is
+installed with them:
 
 | What | Where |
 |---|---|
-| Script | `/usr/local/bin/backup-check`, run as root by `backup-check.service` |
+| Script | `/usr/local/bin/backup-check`, a link into `/usr/local/lib/homelab-backup`, run as root by `backup-check.service` |
 | Timer | `backup-check.timer`, daily at 06:00, `Persistent=true` (a missed run happens at boot) |
-| Settings | `/etc/backup-check/env`, `root:root`, mode `600`: it holds the token. Not in Git |
+| Settings | `/etc/backup-check/env`, `root:root`, mode `600`: it holds the token and the heartbeat's URL. Not in Git. `sudo backup-credentials check` writes it. Nothing in it has to be saved elsewhere: the token can be made again, and the URL is on Healthchecks.io |
 | ntfy login | User `backup-check`, **write-only** to `homelab-backups` and nothing else, with one token |
 
 CloudNativePG is skipped, not failed, until its first `Cluster` appears. A
@@ -244,23 +245,27 @@ The address is in the env file: `https://ntfy.lab.ejsadiarin.com`, the ntfy in
 the cluster (build guide, section 16.1). `NTFY_RESOLVE` was for the Compose
 ntfy and is no longer needed.
 
-**The heartbeat.** The check says nothing when all is well, so by itself a
+<a id="heartbeat"></a>**The heartbeat.** The check says nothing when all is well, so by itself a
 stopped timer, `sirius` being off or a revoked ntfy token looks the same as good
 news. When everything is fresh **and** ntfy still takes the token, it pings
 `HEARTBEAT_URL`. The service there emails when no ping came for a day, so it also
 emails when a backup is stale. Until `HEARTBEAT_URL` is set, the log says so and
-nothing listens.
+nothing listens. (The cluster's own alerts have a second, separate check: build guide,
+section 17.3.)
 
-1. Make a free account at Healthchecks.io, with an email address you read, and
-   add a check: period 1 day, grace 2 hours. Copy its ping URL. It is a secret:
-   whoever has it can fake a ping.
-2. On `sirius`: `sudo backup-credentials check`, and paste it. It is not shown.
-3. `sudo systemctl start backup-check`, and see the ping arrive on the site.
-4. Prove the email: `sudo systemctl disable --now backup-check.timer`, wait for
+1. The scripts on `sirius` must be the ones of 2026-12-29 or later:
+   `scripts/,backup-install --status` says "up to date". If not, `scripts/,backup-install`.
+2. Make a free account at Healthchecks.io, with an email address you read. Under
+   the project's **Integrations**, email is on. Save the login in the password manager.
+3. **Add Check**: name `homelab-backups`, schedule **Simple**, period **1 day**, grace
+   **2 hours**. Copy its ping URL (`https://hc-ping.com/…`). It is a secret: whoever
+   has it can fake a ping.
+4. `ssh -t sirius 'sudo backup-credentials check'`, and paste it. It is not shown. It
+   ends with `SAVED: the token works; heartbeat: set`.
+5. `ssh -t sirius 'sudo systemctl start backup-check'`, and see the ping arrive on the
+   site: the check turns green.
+6. Prove the email: `sudo systemctl disable --now backup-check.timer`, wait for
    the email (about a day), then `sudo systemctl enable --now backup-check.timer`.
-
-Give the restic timer an `OnFailure=` unit that posts to the same topic, so
-a failed nightly is reported the same morning.
 
 **Install.** Make the token once, on the laptop, then give it to the machine
 that runs the check, which asks for it and tries it. The ntfy CLI writes to
@@ -297,9 +302,6 @@ sudo env MAX_H=0 ETCD_MAX_H=0 /usr/local/bin/backup-check; echo "rc=$?"
 #   a FAIL line for every backup, rc=1, and "Backup check failed on sirius" in homelab-backups
 ```
 
-Once restic runs on `sirius`, also stop its timer for a day and check that
-the morning's notification arrives.
-
 ### 2.4 Every backup now: `,backup-now`
 
 The nightly jobs each run by themselves, so one that fails does not stop the
@@ -312,7 +314,7 @@ knows the cluster by what Flux runs on it, so it refuses the drill's:
 ```sh
 ,backup-now               # everything
 ,backup-now --no-restic   # the cluster only, a few minutes
-,backup-now --check       # starts nothing: the age of every cluster backup
+,backup-now --check       # starts nothing: the age of every cluster backup, and of the files' where restic has its credentials
 ```
 
 | Part | What it does |
@@ -350,7 +352,8 @@ totals, never the name of a file in the vault. By hand: run the script by its na
 A failure is reported twice:
 
 - **At once:** the failed service starts `backup-alert@`, which posts to
-  `homelab-backups` from `sirius` and to `backups` from `homelab`. It never sends
+  `homelab-backups` from the machine that has the check's token (`sirius`), and to
+  `backups` from any other. It never sends
   the log, which can hold file names.
 - **At 06:00:** the daily check (2.3) finds no fresh snapshot. This also catches
   a timer that never ran.
@@ -418,11 +421,12 @@ snapshots stay in the repository.
 ### 2.6 The Feed's images and videos
 
 They live in Cloudflare R2, not in the cluster. `backup-feed` copies them to
-`~/services/coreban-attachments` on `sirius`, then restic takes that folder to B2:
+`~/services/coreban-attachments` on the machine `jobs` names (`sirius`), then restic
+takes that folder to B2:
 
 | | |
 |---|---|
-| R2 token | Its own, **read-only**, on `sirius` only: `~/services/restic/feed-r2-env`, mode `600`. CORE's own token, which can write, stays in the cluster |
+| R2 token | Its own, **read-only**, on that machine only: `~/services/restic/feed-r2-env`, mode `600`. CORE's own token, which can write, stays in the cluster |
 | Deleted in the Feed | Gone from the folder the next night; still in the older snapshots |
 | More than half of the files gone from R2 | It stops and alerts, and copies nothing. If you deleted them yourself: `backup-feed --accept-deletions` |
 | Proof, each night | The folder equals R2; every file is in the snapshot; 20 random files come back from B2 intact |
@@ -443,7 +447,8 @@ off-site store: make a new one.
    ```
 
 **Restore.** Losing the homelab does not touch R2: the restored CORE finds its
-files there, and nothing needs doing. Only when R2 lost files, on `sirius`:
+files there, and nothing needs doing. Only when R2 lost files, on any machine with
+restic's credentials (`--host` is the machine in the `feed` line of `jobs`):
 
 ```sh
 set -a; . ~/services/restic/restic-env; set +a
@@ -464,6 +469,55 @@ rclone copy --ignore-existing --dry-run ~/feed-restore/home/ejs/services/coreban
 Open the Feed and look, then delete the temporary token and `~/feed-restore`.
 Files of notes deleted on purpose come back too if the snapshot is older than
 the deletion: they take space, and no note shows them.
+
+### 2.7 Prove the scripts on another machine
+
+**Not done yet on a real machine.** On 2026-12-29 the jobs, `install` and
+`backup-credentials` passed `test-backup-jobs` in Debian 13, Ubuntu 24.04 and Fedora
+containers, with a repository and an "R2" of their own and a stand-in for systemd;
+the Feed's and the settings' proofs also ran against production, read-only. Never run
+since the change: a real systemd timer from the new `install`, a full `,backup-now`,
+and `homelab-restore`, whose files step now takes the machine names from `jobs`.
+
+Do it on `drill`, after a restore (4.4's sample is enough), so there are real photos and
+a real vault to back up. **It must never write to production's repository**, so it
+gets one of its own, on its own disk. The vault holds the journal: ask the owner
+first, and show totals only.
+
+```sh
+[ "$(hostname)" = drill ] || echo "STOP: this is not drill"
+# 1. The scripts, from orion:  tar -C scripts/backup-check -cf - . | ssh drill 'mkdir -p ~/backup-try && tar -C ~/backup-try -xf -'
+# 2. A throwaway repository. backup-credentials asks: ~'s full path + /restic-try, Enter, Enter, the password "try"
+sudo apt install -y restic jq rclone
+printf 'try\n' > ~/try-pw && restic init -r ~/restic-try --password-file ~/try-pw
+bash ~/backup-try/backup-credentials restic
+# 3. STOP here unless this prints a folder on this disk, not s3:…
+( . ~/services/restic/restic-env; echo "$RESTIC_REPOSITORY" )
+# 4. This machine's jobs, then install
+printf 'photos drill ~/services/immich/library\nvault drill ~/vault\n' > ~/backup-try/jobs
+sudo bash ~/backup-try/install                 # INSTALLED on drill: photos vault
+sudo bash ~/backup-try/install                 # the same again
+```
+
+| Check | Passes when |
+|---|---|
+| Each job, by its timer's service | `sudo systemctl start backup-photos backup-vault; journalctl -u backup-photos -u backup-vault -o cat --no-pager`: `BACKUP OK` twice, no file name |
+| Twice in a row | The second run is `BACKUP OK` too, and quick |
+| It comes back | `restic restore` of the photos to another folder, then `diff -rq` with the library: no difference |
+| A failure is loud | Rename `~/restic-try` and start one job: three tries, then failed. Then put the name back. The alert itself can't leave a drill if the drill can't reach ntfy: look at `systemctl status backup-alert@backup-vault` |
+| The wrong machine | With `drill` changed to another name in `jobs` and installed: refused without `--here`, `BACKUP OK` with it |
+| The wrong cluster | On `orion`, `KUBECONFIG=~/.kube/drill.yaml scripts/,backup-now --check` says `STOP: this kubeconfig is for ./clusters/drill`. **Never work around that**: the drill's Longhorn writes to production's store |
+| On production, from `orion` | `scripts/,backup-install --status` up to date on both; a full `scripts/,backup-now`: `ALL GOOD` |
+
+Afterwards, on `drill`:
+
+```sh
+[ "$(hostname)" = drill ] || echo "STOP: this is not drill"
+sudo bash ~/backup-try/install --remove
+rm -rf ~/restic-try ~/try-pw ~/backup-try ~/services/restic ~/.cache/homelab-backup
+```
+
+Write the result in the run log, and correct the first paragraph here.
 
 ---
 
@@ -512,7 +566,7 @@ back an empty or partial database.
 | Network card | Each node's wired card, matched by Cilium's `devices: ["!enp1s0", "en+", tailscale0]` ([`homelab-k3s.md`](./homelab-k3s.md) section 5.2) | The drill laptop is on Wi-Fi, `wlp2s0`, which `en+` does not match (its wired port is `enp1s0`, the name production's list excludes). So `<DRILL_NIC>` is `wlp2s0`: Cilium gets `devices: [wlp2s0, tailscale0]`, by `--set` in the manual install and as a `HelmRelease` patch in `clusters/drill`, and section 3.1's `<NIC>` (`accept_local`, the LAN guard) is `wlp2s0`. Check it with `ip -br -4 addr` before each drill |
 | CloudNativePG | Recovers from B2, archives to the next lineage (2.2) | Recovers from B2; `plugins`, `ScheduledBackup`s and the retention removed, so nothing is archived or deleted. `coredb` and its pooler with `instances: 1` |
 | Longhorn | Restores, then backs up as usual | Restores; `RecurringJob`s deleted from Git and from the restored set (4.7). The same B2 store as production, read and written by the same key: never delete a `Backup`, `BackupVolume` or `SystemBackup` there (rule 3 above) |
-| restic | Restore, then the timer resumes | Restore only. Never `backup`, `forget` or `prune` |
+| restic | Restore, then the timers resume (`,backup-install`) | Production's repository: restore only, never `backup`, `forget` or `prune`. To try the backup scripts, a repository of the drill's own (2.7) |
 | Library | All of it | A sample (4.4), or all of it on the quarterly full drill |
 | `cloudflared` | Runs | Removed: it would join the production tunnel and serve real visitors |
 | Tailnet routes | Every node advertises `172.31.255.1/32` and `.2/32` ([`homelab-k3s.md`](./homelab-k3s.md) section 13.2), once it is `Ready` | **Never.** If the drill machine carries `tag:server`, its routes would be approved at once and tailnet devices could be sent to the drill. Its `*.lab` checks run from a pod with `--resolve <name>:443:172.31.255.1` |
@@ -599,7 +653,8 @@ On `sirius` (real) or `drill`, in `tmux`, with the restic env from stage 0:
 
 ```sh
 [ "$(hostname)" = sirius ] || [ "$(hostname)" = drill ] || echo "STOP: wrong machine"
-snap() { sudo -E restic snapshots --host sirius --tag "$1" --latest 1 --json | jq -r 'last | .short_id'; }   # each job has its own snapshots
+# Each job has its own snapshots, under the name of the machine that "jobs" gives it to (sirius)
+snap() { sudo -E restic snapshots --host sirius --tag "$1" --json | jq -r 'max_by(.time).short_id'; }
 sudo -E restic restore "$(snap vault)" --target / --verify
 SNAP=$(snap photos)
 sudo -E restic restore "$SNAP" --target / --include /home/ejs/services/immich --verify   # real, and full drills
@@ -645,7 +700,8 @@ sudo -E restic restore "$SNAP" --target / --verify \
 ```
 
 Snapshots from before 2026-12-25 have no tag and hold everything together:
-find them with `--host homelab`.
+find them with `--host homelab`. `homelab-restore` reads the machine names from
+`scripts/backup-check/jobs`; `RESTORE_FROM=<machine>` in front of it names another.
 
 The vault, by mode:
 
@@ -809,10 +865,12 @@ Run the whole pass bar (section 3).
 1. The database lineages (2.2): set each database's read side
    (`externalClusters…serverName`) to the lineage its write side has used
    since stage 6. Commit.
-2. The nightly photo backup, the daily check and the failure alert on
-   `sirius`: 2.5, one command. It stops if the restic credentials or the ntfy
-   token are not back in place (stage 0). The Feed's job is skipped until it has
-   a new R2 token (2.6). Then 2.5's Verify.
+2. The nightly file backups, the daily check and the failure alert: 2.5, "A new
+   machine, or a job that moves", steps 1, 3 and 4. If the files now live on a machine
+   with another name, its line in `jobs` first. `,backup-install` names what is still
+   missing: restic's credentials, the check's ntfy token, or the Feed's new R2 token
+   (2.6). The ntfy login came back with ntfy's data; only its token is typed again, or
+   a new one made (2.3). Then 2.5's Verify.
 3. The run log.
 
 **drill**, once it passes, or when it is abandoned:
@@ -933,7 +991,7 @@ flux get kustomizations                             # all Ready, after a few min
 5. **Longhorn** rebuilds `sirius`'s replicas from `homelab`'s copies. Every
    volume returns to **Healthy**. If **Node → sirius** shows the old disk as
    missing, remove it and add `/var/lib/longhorn` again.
-6. **The restic timer and the daily check** on `sirius` (4.10 real, step 2).
+6. **The nightly file backups and the daily check** on `sirius` (4.10 real, step 2).
 
 **Verify:** the pass bar (section 3).
 
@@ -960,7 +1018,9 @@ section 6.4.
 3. `coredb`: delete the `homelab` instance's PVC and pod; CloudNativePG
    clones a new replica there.
 4. Longhorn rebuilds the second replica of each volume by itself.
-5. Syncthing on the new `homelab`: add it back as a **Receive Only** copy
+5. If `scripts/backup-check/jobs` has a line for `homelab`: `backup-credentials restic`
+   there, then `scripts/,backup-install homelab` (2.5).
+6. Syncthing on the new `homelab`: add it back as a **Receive Only** copy
    with versioning ([`homelab-k3s.md`](./homelab-k3s.md) section 3.2 step 4).
 
 **Verify:** every node `Ready`, every Longhorn volume `Healthy`, and
@@ -1040,6 +1100,10 @@ of work steps 4 and 8).
 | A drill's Cilium cannot reach the API, or pods have no internet | Cilium was given `k3s.lab` or production's `devices` | 4.1, "API address" and "Network card": `clusters/drill` sets both; the manual install needs the same two `--set`s |
 | `apps` starts before stage 5: ntfy waits for `user.db`, `/backups` is empty | The pause was lost (4.6), so the apps made new volumes | `flux suspend kustomization apps`; check that both volumes are empty and have no `spec.fromBackup`; scale `ntfy` and `coregateway-api` to 0; delete the two claims, PVs and Longhorn volumes (never a `Backup`); run 4.7. The databases can stay: they recover from B2 by themselves |
 | A drill's Settings → Vault says the worker isn't running | R2 is blocked in a drill, and the worker waits for each attachment (coregateway#249) | Nothing: check that its pod is `Running` |
+| `backup-…`: "is backed up from X, not from Y" | `jobs` gives that job to another machine, whose copy is the newest | Run it there; or `--here`, knowing that this copy may be older; or move the job (2.5) |
+| `backup-…`: "restic … is too old" | The distribution's restic is older than 0.16 (Debian 12) | The binary from restic's releases page in `/usr/local/bin` |
+| `install` or `,backup-install`: "NOT READY" | A tool or a credential is missing on that machine: the line names it | Do what it says, then run it again. The other jobs are installed already |
+| `,backup-now`: "this kubeconfig is for ./clusters/drill" | It is pointed at the drill | `KUBECONFIG=~/.kube/homelab.yaml`. Never make it run on the drill: it shares production's store |
 | restic: `no credentials found` | `B2_ACCOUNT_*` set, but the repository is an `s3:` address | Set `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` (4.2) |
 | PVC restore fails: namespace not found | The namespace did not exist before `SystemRestore` | 4.7 creates them; restore again |
 | A HelmRelease fails with "exists and cannot be imported" on a PVC | A chart's own claim (Grafana, ML cache) came back without Helm's ownership | That data rebuilds itself: delete the claim and reconcile the release |
