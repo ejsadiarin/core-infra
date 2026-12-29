@@ -21,7 +21,7 @@ spec:
           matchLabelKeys: [pod-template-hash]
       containers:
         - name: coremcp
-          image: ghcr.io/ejsadiarin/coremcp:sha-561bcc4
+          image: ghcr.io/ejsadiarin/coremcp:sha-732f237
           ports: [{containerPort: 8090}]
           env:
             - {name: PORT, value: "8090"}
