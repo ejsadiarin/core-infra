@@ -86,9 +86,19 @@ volumes (on `local-path`, never backed up; the dashboards come from the chart), 
 images.
 
 The two database rows give `coredb` and Immich's database two independent
-copies, made by different tools, in different buckets. Section 3 uses that:
-a restore passes only when the two agree. `gitea-db` has only the first; its
+copies, made by different tools. Section 3 uses that:
+a restore passes only when the two agree. Immich's two are also in different
+buckets; `coredb`'s are both in the cluster bucket, because its dumps leave the
+house inside a Longhorn volume. The dumps hold the database only: the Feed's images
+and videos are the "Feed attachments" row. `gitea-db` has only the first; its
 check is that it agrees with Gitea's files (check 9).
+
+**Two buckets, on purpose** (2026-12-29). The cluster bucket holds what the cluster
+writes itself: etcd, Longhorn, CloudNativePG. The restic bucket holds the files:
+photos, vault, Feed, settings. The cluster's B2 key is limited to its own bucket, so a
+mistake or a break-in in the cluster can't delete the photos' backup. One bucket would not
+be cheaper: B2 charges for the data stored, not for the number of buckets. **Never
+delete the restic bucket**: it holds the only off-site copy of the photos.
 
 ### 1.2 Why these tools, and not Velero
 
@@ -488,14 +498,21 @@ a real vault to back up. **It must never write to production's repository**, so 
 gets one of its own, on its own disk. The vault holds the journal: ask the owner
 first, and show totals only.
 
+The laptop's system disk is **not encrypted**; its 1 TB disk is. So restore with the whole
+library, which puts the photos and the vault on the 1 TB disk, and keep the throwaway
+repository there too. It is a second copy of both: look at the free space first.
+
 ```sh
 [ "$(hostname)" = drill ] || echo "STOP: this is not drill"
+B=/mnt/bigdisk/restore-drill                   # set it again in a new terminal
+mountpoint -q /mnt/bigdisk && mountpoint -q ~/vault || echo "STOP: the 1 TB disk is not mounted"
+df -h /mnt/bigdisk; du -sh ~/services/immich/library
 # 1. The scripts, from orion:  tar -C scripts/backup-check -cf - . | ssh drill 'mkdir -p ~/backup-try && tar -C ~/backup-try -xf -'
-# 2. A throwaway repository. backup-credentials asks: ~'s full path + /restic-try, Enter, Enter, the password "try"
+# 2. A throwaway repository. backup-credentials asks: /mnt/bigdisk/restore-drill/restic-try, Enter, Enter, the password "try"
 sudo apt install -y restic jq rclone
-printf 'try\n' > ~/try-pw && restic init -r ~/restic-try --password-file ~/try-pw
+printf 'try\n' > ~/try-pw && restic init -r $B/restic-try --password-file ~/try-pw
 bash ~/backup-try/backup-credentials restic
-# 3. STOP here unless this prints a folder on this disk, not s3:…
+# 3. STOP here unless this prints /mnt/bigdisk/restore-drill/restic-try, not s3:…
 ( . ~/services/restic/restic-env; echo "$RESTIC_REPOSITORY" )
 # 4. This machine's jobs, then install
 printf 'photos drill ~/services/immich/library\nvault drill ~/vault\n' > ~/backup-try/jobs
@@ -507,18 +524,19 @@ sudo bash ~/backup-try/install                 # the same again
 |---|---|
 | Each job, by its timer's service | `sudo systemctl start backup-photos backup-vault; journalctl -u backup-photos -u backup-vault -o cat --no-pager`: `BACKUP OK` twice, no file name |
 | Twice in a row | The second run is `BACKUP OK` too, and quick |
-| It comes back | `restic restore` of the photos to another folder, then `diff -rq` with the library: no difference |
-| A failure is loud | Rename `~/restic-try` and start one job: three tries, then failed. Then put the name back. The alert itself can't leave a drill if the drill can't reach ntfy: look at `systemctl status backup-alert@backup-vault` |
+| It comes back | `restic restore` of the photos to another folder on the 1 TB disk (one year of them if space is short), then `diff -rq` with the library: no difference |
+| A failure is loud | Rename `$B/restic-try` and start one job: three tries, then failed. Then put the name back. The alert itself can't leave a drill if the drill can't reach ntfy: look at `systemctl status backup-alert@backup-vault` |
 | The wrong machine | With `drill` changed to another name in `jobs` and installed: refused without `--here`, `BACKUP OK` with it |
 | The wrong cluster | On `orion`, `KUBECONFIG=~/.kube/drill.yaml scripts/,backup-now --check` says `STOP: this kubeconfig is for ./clusters/drill`. **Never work around that**: the drill's Longhorn writes to production's store |
 | On production, from `orion` | `scripts/,backup-install --status` up to date on both; a full `scripts/,backup-now`: `ALL GOOD` |
 
-Afterwards, on `drill`:
+Afterwards, on `drill`, **before the teardown** (4.10), which locks the 1 TB disk. Delete
+the folder of the "It comes back" test too:
 
 ```sh
 [ "$(hostname)" = drill ] || echo "STOP: this is not drill"
 sudo bash ~/backup-try/install --remove
-rm -rf ~/restic-try ~/try-pw ~/backup-try ~/services/restic ~/.cache/homelab-backup
+rm -rf /mnt/bigdisk/restore-drill/restic-try ~/try-pw ~/backup-try ~/services/restic ~/.cache/homelab-backup
 ```
 
 Write the result in the run log, and correct the first paragraph here.
