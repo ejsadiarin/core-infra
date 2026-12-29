@@ -249,22 +249,25 @@ ntfy and is no longer needed.
 stopped timer, `sirius` being off or a revoked ntfy token looks the same as good
 news. When everything is fresh **and** ntfy still takes the token, it pings
 `HEARTBEAT_URL`. The service there emails when no ping came for a day, so it also
-emails when a backup is stale. Until `HEARTBEAT_URL` is set, the log says so and
-nothing listens. (The cluster's own alerts have a second, separate check: build guide,
-section 17.3.)
+emails when a backup is stale. Without a `HEARTBEAT_URL` the log says so and
+nothing listens. **Set since 2026-12-29**; the email itself (step 6) is not proven yet.
+The cluster's own alerts have a second, separate check: build guide,
+[section 17.3](./homelab-k3s.md#173-alerts-to-ntfy-and-a-dead-man-check), with what to do when an email comes.
 
 1. The scripts on `sirius` must be the ones of 2026-12-29 or later:
    `scripts/,backup-install --status` says "up to date". If not, `scripts/,backup-install`.
 2. Make a free account at Healthchecks.io, with an email address you read. Under
    the project's **Integrations**, email is on. Save the login in the password manager.
-3. **Add Check**: name `homelab-backups`, schedule **Simple**, period **1 day**, grace
+3. **Add Check** (ignore the sample check, if there is one): name `homelab-backups`, schedule **Simple**, period **1 day**, grace
    **2 hours**. Copy its ping URL (`https://hc-ping.com/…`). It is a secret: whoever
    has it can fake a ping.
 4. `ssh -t sirius 'sudo backup-credentials check'`, and paste it. It is not shown. It
-   ends with `SAVED: the token works; heartbeat: set`.
+   ends with `SAVED: the token works; heartbeat: set`. To change the URL later, add
+   `--replace`: it then asks for the ntfy token too.
 5. `ssh -t sirius 'sudo systemctl start backup-check'`, and see the ping arrive on the
-   site: the check turns green.
-6. Prove the email: `sudo systemctl disable --now backup-check.timer`, wait for
+   site: the check turns green. No `HEARTBEAT_URL` or `FAIL` line in
+   `journalctl -u backup-check -n 20` means the ping was accepted.
+6. Prove the email, on `sirius`: `sudo systemctl disable --now backup-check.timer`, wait for
    the email (about a day), then `sudo systemctl enable --now backup-check.timer`.
 
 **Install.** Make the token once, on the laptop, then give it to the machine
@@ -870,7 +873,8 @@ Run the whole pass bar (section 3).
    with another name, its line in `jobs` first. `,backup-install` names what is still
    missing: restic's credentials, the check's ntfy token, or the Feed's new R2 token
    (2.6). The ntfy login came back with ntfy's data; only its token is typed again, or
-   a new one made (2.3). Then 2.5's Verify.
+   a new one made (2.3). The same command asks for the heartbeat's URL: Healthchecks.io
+   shows it, under `homelab-backups`. Then 2.5's Verify.
 3. The run log.
 
 **drill**, once it passes, or when it is abandoned:

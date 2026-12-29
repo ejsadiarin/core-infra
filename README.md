@@ -115,10 +115,25 @@ This doesn't pick up new CORE code by itself: the cluster runs the image tags
 written in `apps/coregateway/`. Change the tag and push first.
 `kubectl rollout restart` only restarts the version already running.
 
+## What tells me something is wrong?
+
+| Where | Name | Means |
+|---|---|---|
+| ntfy | `alerts` | The cluster has a problem, or it is resolved |
+| ntfy | `flux` | A push did not apply. The last good version keeps running |
+| ntfy | `homelab-backups`, `backups` | A backup failed or is too old |
+| Email from Healthchecks.io | `homelab-alerts` | The cluster went quiet: it, `sirius`, the power or the internet is down |
+| Email from Healthchecks.io | `homelab-backups` | The daily backup check has not said "all fresh" for a day |
+
+What to do then, and how it is set up:
+[17.3](docs/homelab-k3s.md#173-alerts-to-ntfy-and-a-dead-man-check). Dashboards and logs:
+<https://grafana.lab.ejsadiarin.com> ([17.2](docs/homelab-k3s.md#172-the-helmrelease)).
+
 ## Backup and restore
 
 **Backups run by themselves every night, to Backblaze B2.** A failure reaches the
-phone through ntfy. No message means everything is fresh, once `HEARTBEAT_URL` is set: an outside check then emails if the daily check itself goes quiet ([2.3](docs/homelab-backup-restore.md)).
+phone through ntfy. No message means everything is fresh: if the daily check itself goes
+quiet, Healthchecks.io sends an email ([2.3](docs/homelab-backup-restore.md#23-the-daily-backup-check)).
 
 | What | How | When |
 |---|---|---|

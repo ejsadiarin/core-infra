@@ -4,3 +4,6 @@ resources:
   - release.yaml
   - route.yaml
   - grafana-admin.sops.yaml
+  - alertmanager.sops.yaml                   # made by make-alert-secrets
+  - flux-ntfy.sops.yaml                      # the same
+  - flux-alerts.yaml

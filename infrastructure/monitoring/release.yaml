@@ -56,6 +56,8 @@ spec:
           # So nothing from its namespace is collected, except these. A new pod
           # stays out until it is added here. Read the others with kubectl logs.
           excludeFilter: 'kubernetes.pod_namespace:=coregateway and !kubernetes.pod_labels.app:in(coredraw-api, corefinance-api, corefinance-worker, coremcp, coredb-pooler)'
+    alertmanager:
+      spec: {configSecret: alertmanager-config}                # alertmanager.sops.yaml: ntfy and the dead-man check
     grafana:
       plugins: [victoriametrics-logs-datasource]
       persistence: {enabled: true, storageClassName: local-path, size: 2Gi}

@@ -41,7 +41,7 @@ of it: it grows the cluster once a third machine, `zolt`, exists.
 | 6 | `coredb` into CloudNativePG, then the coregateway stack (vault worker and journal on `sirius`), then ntfy | **CORE moved 2026-12-23**: 15.8 and 15.1–15.6 are done. So are 15.7 (2026-12-24) and 3.2 step 4 (2026-12-25). ntfy (16.1) followed on 2026-12-25: **step 6 is done** | Moves those services and their database: a short CORE outage at the database move; `homelab`'s vault becomes a receive-only copy |
 | 7 | Immich, library copied to `sirius` | **Moved 2026-12-25**, straight to v4.0.1 ([`immich-migration.md`](./immich-migration.md), "What was done"). Left: the Compose copy's removal after two weeks | An hour of Immich downtime |
 | 8 | Glance, BentoPDF, then Gitea | Sections 16.2–16.4. **Done 2026-12-28**: Gitea moved on 2026-12-26, Glance and BentoPDF on 2026-12-28 | Each is down for minutes; their `*.local` names stop |
-| 9 | The first full restore drill, then operate | **The drill passed 2026-12-26**, by hand and then by `homelab-restore` ([`homelab-backup-restore.md`](./homelab-backup-restore.md), its run log). Section 17 (monitoring) runs since 2026-12-29; left there: the alerts' secrets, by the owner (17.3), who makes the backup check's heartbeat in the same visit to Healthchecks.io. Section 19 (upgrades): the k3s part runs since the same day; left: installing the Renovate app | No: the drill runs on a separate machine |
+| 9 | The first full restore drill, then operate | **The drill passed 2026-12-26**, by hand and then by `homelab-restore` ([`homelab-backup-restore.md`](./homelab-backup-restore.md), its run log). Section 17 (monitoring) runs since 2026-12-29; its alerts and the backup check's heartbeat are connected since the same day (17.3), and the tests of 17.4 and of the two emails are under way. Section 19 (upgrades): the k3s part runs since the same day; left: installing the Renovate app | No: the drill runs on a separate machine |
 | 10 | Empty `homelab`'s Compose | Section 16.5 | Traefik and every `*.local` name stop; the old copies of the moved data on `homelab` are deleted |
 
 Step 10 ends the migration: every service runs on the two nodes, and
@@ -4232,27 +4232,66 @@ metrics port, for example CloudNativePG's 9187.
 
 ### 17.3 Alerts to ntfy, and a dead-man check
 
-**Two checks at Healthchecks.io, not one.** They listen for different things, and each
-has its own ping URL. Make both in one visit, and don't mix the URLs up:
+**What tells you what:**
 
-| Check | Period, grace | Pinged by | Its URL goes to |
+| Where | Name | Who sends | What it means |
 |---|---|---|---|
-| `homelab-alerts` | 1 minute, 5 minutes | Alertmanager's Watchdog, every minute | `make-alert-secrets`, below |
-| `homelab-backups` | 1 day, 2 hours | `backup-check`, once a day, when every backup is fresh | `sudo backup-credentials check` on `sirius` ([`homelab-backup-restore.md`](./homelab-backup-restore.md) section 2.3) |
+| ntfy | `alerts` | Alertmanager | A warning or a critical alert from the cluster, and later its "resolved". Level `info` stays in Grafana |
+| ntfy | `flux` | Flux | A push that did not apply, or a chart that failed. The last good version keeps running |
+| ntfy | `homelab-backups` | `backup-check`, and a backup job that failed on `sirius` | A backup is stale or failed ([`homelab-backup-restore.md`](./homelab-backup-restore.md) section 2.3) |
+| ntfy | `backups` | A backup job that failed on a machine without the check's token (`homelab`) | The same |
+| Email | `homelab-alerts` is down | Healthchecks.io | No ping for 6 minutes: Alertmanager, the cluster, `sirius`, the power or the internet is down |
+| Email | `homelab-backups` is down | Healthchecks.io | No ping for 26 hours: a backup is stale, the check did not run, or ntfy refused its token |
 
-Create `homelab-alerts` first. Then, on `orion`, one command makes
-the two ntfy logins (each can only write to its topic), asks for the check's ping
-URL, and writes both Secrets, encrypted:
+The two emails exist because ntfy runs in the cluster: when the cluster is down, no ntfy
+message can say so, and that looks just like a quiet night. So these two checks must
+notify by email, never through ntfy.
+
+**When an email comes:** `ssh sirius` first. If it doesn't answer: power, network,
+Tailscale. If it does, for `homelab-alerts`: `kubectl -n monitoring get pods`; for
+`homelab-backups`: `journalctl -u backup-check -n 30` on `sirius`. The site
+shows when the check is up again. Planned work that stops `sirius` for more than 6 minutes sends
+the email too: expect it. Pausing the check beforehand doesn't help, because the next
+ping, within a minute, un-pauses it.
+
+**Set up**, or again after losing the account or a token:
+
+1. An account at <https://healthchecks.io> (free), with an email address you read. The
+   login goes in the password manager. **Integrations** lists that address.
+2. **Two checks**, each with its own ping URL. Don't mix them up; finish one before
+   making the other:
+
+   | Check | Schedule | Period, grace | Pinged by | Its URL goes to |
+   |---|---|---|---|---|
+   | `homelab-backups` | Simple | 1 day, 2 hours | `backup-check`, once a day, when every backup is fresh | `sudo backup-credentials check` on `sirius` ([`homelab-backup-restore.md`](./homelab-backup-restore.md) section 2.3) |
+   | `homelab-alerts` | Simple | 1 minute, 5 minutes | Alertmanager's Watchdog, an alert that always fires | `make-alert-secrets`, next step |
+
+   A ping URL is a secret: whoever has it can fake a ping. Nothing has to be saved
+   elsewhere: the site shows it again.
+3. On `orion`. It asks for `homelab-alerts`' URL, makes the ntfy logins `alertmanager`
+   and `flux` (each can only write to its own topic), and writes
+   `alertmanager.sops.yaml` and `flux-ntfy.sops.yaml`, encrypted. It prints no secret:
+
+   ```sh
+   infrastructure/monitoring/make-alert-secrets
+   ```
+
+4. Commit those two files and push. `kustomization.yaml` lists them, with
+   [`flux-alerts.yaml`](../infrastructure/monitoring/flux-alerts.yaml), and
+   `release.yaml` points Alertmanager at the first (`configSecret`).
+5. On the phone, in the ntfy app, server `https://ntfy.lab.ejsadiarin.com`: subscribe to
+   `alerts`, `flux`, `homelab-backups` and `backups`. Tailscale must be on.
+6. Then 17.4's tests.
+
+**A new URL or token** later: steps 3 and 4 again. The old tokens stay valid until removed:
 
 ```sh
-infrastructure/monitoring/make-alert-secrets
+kubectl -n ntfy exec deploy/ntfy -- ntfy token list alertmanager 2>&1      # prints tokens: not where others can read it
+kubectl -n ntfy exec deploy/ntfy -- ntfy token remove alertmanager <old token>    # the same for flux
 ```
 
-Then in `infrastructure/monitoring`: add `alertmanager.sops.yaml`, `flux-ntfy.sops.yaml`
-and `flux-alerts.yaml` to `kustomization.yaml`, set
-`alertmanager: {spec: {configSecret: alertmanager-config}}` in `release.yaml`, and push.
-On the phone, subscribe to `alerts` and `flux`. ntfy's network policy lets only
-Alertmanager and Flux's notification controller in.
+ntfy's network policy lets only Alertmanager and Flux's notification controller in,
+besides CORE and the Gateway.
 
 What the script writes to `alertmanager-config`, key `alertmanager.yaml`:
 
@@ -4294,23 +4333,12 @@ inhibit_rules:
 `?template=alertmanager` is one of ntfy's built-in templates, so the
 notification reads as text, not JSON.
 
-**The dead-man check** catches what no in-cluster alert can: Alertmanager,
-the cluster or the power being down, which otherwise looks just like a quiet
-night. Create a free Healthchecks.io check with a 1-minute period and a
-5-minute grace time, notifying by email, and put its ping URL in `<UUID>`.
-Watchdog pings it every minute; when the pings stop, the email comes. It
-must notify by email, not ntfy: when the check fires, ntfy (in the cluster)
-may be down too.
-
 **Flux failures to ntfy.** A sync that fails, or a HelmRelease stuck on an
 upgrade, otherwise shows only in `flux get`. Flux's notification
 controller posts those events. ntfy has no Flux template, so the URL
 carries an inline one: the title and message in `t=` and `m=`.
-It is written, and not applied until the secrets exist:
-[`infrastructure/monitoring/flux-alerts.yaml`](../infrastructure/monitoring/flux-alerts.yaml).
 
-Both need ntfy, so they come after section 16.1. Until then, use
-`flux get all -A --status-selector ready=false`.
+By hand: `flux get all -A --status-selector ready=false`.
 
 ### 17.4 Verify
 
