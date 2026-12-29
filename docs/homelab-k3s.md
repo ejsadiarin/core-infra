@@ -41,7 +41,7 @@ of it: it grows the cluster once a third machine, `zolt`, exists.
 | 6 | `coredb` into CloudNativePG, then the coregateway stack (vault worker and journal on `sirius`), then ntfy | **CORE moved 2026-12-23**: 15.8 and 15.1–15.6 are done. So are 15.7 (2026-12-24) and 3.2 step 4 (2026-12-25). ntfy (16.1) followed on 2026-12-25: **step 6 is done** | Moves those services and their database: a short CORE outage at the database move; `homelab`'s vault becomes a receive-only copy |
 | 7 | Immich, library copied to `sirius` | **Moved 2026-12-25**, straight to v4.0.1 ([`immich-migration.md`](./immich-migration.md), "What was done"). Left: the Compose copy's removal after two weeks | An hour of Immich downtime |
 | 8 | Glance, BentoPDF, then Gitea | Sections 16.2–16.4. **Done 2026-12-28**: Gitea moved on 2026-12-26, Glance and BentoPDF on 2026-12-28 | Each is down for minutes; their `*.local` names stop |
-| 9 | The first full restore drill, then operate | **The drill passed 2026-12-26**, by hand and then by `homelab-restore` ([`homelab-backup-restore.md`](./homelab-backup-restore.md), its run log). Section 17 (monitoring) runs since 2026-12-29; its alerts and the backup check's heartbeat are connected since the same day (17.3), and the tests of 17.4 and of the two emails are under way. Section 19 (upgrades): the k3s part runs since the same day; left: installing the Renovate app | No: the drill runs on a separate machine |
+| 9 | The first full restore drill, then operate | **The drill passed 2026-12-26**, by hand and then by `homelab-restore` ([`homelab-backup-restore.md`](./homelab-backup-restore.md), its run log). Section 17 (monitoring) runs since 2026-12-29; its alerts and the backup check's heartbeat are connected since the same day (17.3), and a test alert and the `homelab-alerts` email arrived; left: the Flux test (17.4) and the `homelab-backups` email. Section 19 (upgrades): the k3s part runs since the same day; left: installing the Renovate app | No: the drill runs on a separate machine |
 | 10 | Empty `homelab`'s Compose | Section 16.5 | Traefik and every `*.local` name stop; the old copies of the moved data on `homelab` are deleted |
 
 Step 10 ends the migration: every service runs on the two nodes, and
@@ -4403,8 +4403,27 @@ kubectl -n monitoring patch vmalertmanager vmks-victoria-metrics-k8s-stack \
   --type merge -p '{"spec":{"replicaCount":1}}'
 ```
 
-Check the Flux path once too. Push a HelmRelease with a chart version that
-doesn't exist, watch the `flux` topic, then revert.
+**Passed 2026-12-29:** the email came about 5 minutes after Alertmanager went off. Afterwards
+the phone gets one more warning, `TooManyErrorLogs` for `vmalert`: it had nobody to send
+alerts to for a while. It resolves by itself.
+
+Then the Flux path, without breaking anything real: a Kustomization of its own that points
+at a folder that doesn't exist. It isn't in Git, and it has nothing to deploy or delete:
+
+```sh
+kubectl apply -f - <<'YAML'
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata: {name: flux-alert-test, namespace: flux-system}
+spec:
+  interval: 1h
+  path: ./does-not-exist
+  prune: false
+  sourceRef: {kind: GitRepository, name: flux-system}
+YAML
+# within a minute or two: a message on the topic "flux" about flux-alert-test
+kubectl -n flux-system delete kustomization flux-alert-test
+```
 
 Logs: in Grafana's Explore, choose the VictoriaLogs data source.
 `_stream:{kubernetes.pod_namespace="coregateway"} error` finds the errors in
