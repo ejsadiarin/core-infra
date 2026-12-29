@@ -19,7 +19,7 @@ spec:
         runAsGroup: 10001
       containers:
         - name: coredraw-api
-          image: ghcr.io/ejsadiarin/coredraw-api:sha-fa8a488
+          image: ghcr.io/ejsadiarin/coredraw-api:sha-c548fd3
           ports: [{containerPort: 6971}]
           envFrom:
             - secretRef: {name: coredraw}

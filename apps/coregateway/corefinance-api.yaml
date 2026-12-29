@@ -19,7 +19,7 @@ spec:
         runAsGroup: 65532
       containers:
         - name: corefinance-api
-          image: ghcr.io/ejsadiarin/corefinance-api:sha-3076c28
+          image: ghcr.io/ejsadiarin/corefinance-api:sha-ae7701a
           ports: [{containerPort: 6969}]
           envFrom:
             - secretRef: {name: corefinance}
