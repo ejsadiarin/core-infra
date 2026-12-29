@@ -32,7 +32,7 @@ spec:
         runAsGroup: 10001
       containers:
         - name: coreban-api
-          image: ghcr.io/ejsadiarin/coreban-api:sha-ca50505
+          image: ghcr.io/ejsadiarin/coreban-api:sha-808358d
           ports: [{containerPort: 6972}]
           envFrom:
             - secretRef: {name: coreban-api}
