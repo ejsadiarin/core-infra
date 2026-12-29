@@ -252,8 +252,9 @@ etcd-s3-secret-key: $(jq -r .AWS_SECRET_ACCESS_KEY <<<"$s")"; unset s
       [ "$bad" = no-unexpected-packet-drops ] || stop "connectivity test: ${bad:-no result}. See $STATE/connectivity"
       say "only no-unexpected-packet-drops failed: the router's VLAN frames (homelab-k3s.md 5.4)"
     fi
-    kubectl delete namespace cilium-test-1 cilium-test-ccnp1 cilium-test-ccnp2 --ignore-not-found --timeout=5m >/dev/null
   fi
+  # Here, so that --skip-connectivity also clears what a failed test left behind
+  kubectl delete namespace cilium-test-1 cilium-test-ccnp1 cilium-test-ccnp2 --ignore-not-found --timeout=5m >/dev/null
   finish 3
 fi
 check_api

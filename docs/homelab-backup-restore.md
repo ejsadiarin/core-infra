@@ -485,15 +485,16 @@ the deletion: they take space, and no note shows them.
 
 ### 2.7 Prove the scripts on another machine
 
-**Not done yet on a real machine.** On 2026-12-29 the jobs, `install` and
-`backup-credentials` passed `test-backup-jobs` in Debian 13, Ubuntu 24.04 and Fedora
-containers, with a repository and an "R2" of their own and a stand-in for systemd;
-the Feed's and the settings' proofs also ran against production, read-only. Never run
-since the change: a full `,backup-now`, and `homelab-restore`, whose files step now takes
-the machine names from `jobs`. **Installed on `sirius` and `homelab` on 2026-12-29**: the daily
-check passed there, started by hand; the jobs' first run by their timers is the night of 2026-12-30.
+**Under way on `drill` since 2026-12-29, not finished.** Passed there: `backup-credentials`,
+`install` twice in a row, `backup-vault` by its service (`BACKUP OK`), and `,backup-now`
+refuses the drill's cluster. `homelab-restore`
+passed the same day with the machine names from `jobs` (run log). Still to do: the photos'
+job, the other checks in the table below, and a full `,backup-now` on production. Before that,
+the scripts passed `test-backup-jobs` in Debian 13, Ubuntu 24.04 and Fedora containers.
+**Installed on `sirius` and `homelab` on 2026-12-29**: the daily check passed there, started by
+hand; the jobs' first run by their timers is the night of 2026-12-30.
 
-Do it on `drill`, after a restore (4.4's sample is enough), so there are real photos and
+Do it on `drill`, after a restore, so there are real photos and
 a real vault to back up. **It must never write to production's repository**, so it
 gets one of its own, on its own disk. The vault holds the journal: ask the owner
 first, and show totals only.
@@ -511,7 +512,15 @@ df -h /mnt/bigdisk; du -sh ~/services/immich/library
 # 2. A throwaway repository. backup-credentials asks: /mnt/bigdisk/restore-drill/restic-try, Enter, Enter, the password "try"
 sudo apt install -y restic jq rclone
 printf 'try\n' > ~/try-pw && restic init -r $B/restic-try --password-file ~/try-pw
+```
+
+`backup-credentials` asks questions, so paste it alone: it would take the next lines as answers.
+
+```sh
 bash ~/backup-try/backup-credentials restic
+```
+
+```sh
 # 3. STOP here unless this prints /mnt/bigdisk/restore-drill/restic-try, not s3:…
 ( . ~/services/restic/restic-env; echo "$RESTIC_REPOSITORY" )
 # 4. This machine's jobs, then install
@@ -522,7 +531,7 @@ sudo bash ~/backup-try/install                 # the same again
 
 | Check | Passes when |
 |---|---|
-| Each job, by its timer's service | `sudo systemctl start backup-photos backup-vault; journalctl -u backup-photos -u backup-vault -o cat --no-pager`: `BACKUP OK` twice, no file name |
+| Each job, by its timer's service | `sudo systemctl start backup-vault`, then `sudo systemctl start --no-block backup-photos` (hours for the whole library: it reads and writes the same disk); `journalctl -u backup-photos -u backup-vault -o cat --no-pager`: `BACKUP OK` twice, no file name |
 | Twice in a row | The second run is `BACKUP OK` too, and quick |
 | It comes back | `restic restore` of the photos to another folder on the 1 TB disk (one year of them if space is short), then `diff -rq` with the library: no difference |
 | A failure is loud | Rename `$B/restic-try` and start one job: three tries, then failed. Then put the name back. The alert itself can't leave a drill if the drill can't reach ntfy: look at `systemctl status backup-alert@backup-vault` |
@@ -1132,6 +1141,9 @@ of work steps 4 and 8).
 | A HelmRelease fails with "exists and cannot be imported" on a PVC | A chart's own claim (Grafana, ML cache) came back without Helm's ownership | That data rebuilds itself: delete the claim and reconcile the release |
 | A database recovery fails: "Expected empty archive" | The write side's lineage already has files | 4.8: move the write side to the next lineage. In a drill, `plugins` was not removed |
 | A database recovery finds no backup | The read-side `serverName` is not the lineage in the bucket | Look in the bucket: `cnpg/<db>/<serverName>/base/` |
+| `homelab-restore`: "context deadline exceeded" for `helm.cilium.io` or `coredns.github.io` | One of GitHub Pages' four addresses does not answer (`185.199.111.153` from home on 2026-12-29), and Helm picked it | Wait: it tries 5 times, about 2 minutes each. If it stops, run it again. If it stops again, put an address that answers in the laptop's `/etc/hosts` for both names, and take it out afterwards |
+| `homelab-restore`: "connectivity test: check-log-errors" | A Cilium pod restarted, for example `hubble-relay` while CoreDNS came late. The end of the `connectivity` file names it | If that is the only failed test and the restart is explained, run it again with `--skip-connectivity` |
+| Pass bar check 2 fails on a few rows of one table | They were deleted in production after the dump | Count that table in production: the same number means the restore is right |
 | Pass bar check 2 or 4 fails | The recovered database is behind or partial | Compare its recovery end time with the newest WAL in B2; recover again with an explicit target |
 | Production's `*.lab` answers from the drill, or stalls, during a drill | The drill machine advertised the tailnet routes | On the drill: `sudo tailscale set --advertise-routes=` at once; check `tailscale debug prefs \| jq .AdvertiseRoutes` is `null` |
 | `cloudflared` running in a drill | The overlay did not remove it | Delete the namespace at once: it is serving production traffic |
@@ -1148,3 +1160,4 @@ of work steps 4 and 8).
 | 2026-12-26 | drill, by `homelab-restore`, all of the library | A, stages 0–6 and 8 | **PASS**, all 9 lines, but not in one go: it stopped three times and was fixed in between | 88 min of work: stage 1 1, files 1 (already on the 1 TB disk, so compared, not downloaded), stage 3 13, stage 4 5, stage 5 3, stage 6 17, checks 49. 179 min with the stops | `coredb`: 50 tables, its last change 1 min old when the recovery ended (check 3, measured for the first time). Immich: 89 tables, 589,980 rows in both. Originals: 52,996 of 52,996. Vault: 4,524 files. Stops, all by the script's own checks: `apps` was not paused (`flux suspend` exits `0` when `apps` does not exist yet), and again when resuming; then Wi-Fi resets during the checks. Also found: Flux gave up on CoreDNS, whose second replica had no node; `homelab-verify` passed an Immich dump that was cut short (71 of 89 tables), and now needs the dump's last line. Next: one run without a stop |
 | 2026-12-26 | drill, by `homelab-restore`, all of the library, Gitea for the first time | A, stages 0–6 and 8 | One run without a stop; **one check failed** (1, platform), repaired by a fix in Git an hour later: then **PASS** | 96 min: stages 1 to 3 14, stage 4 6, stage 5 12 (Gitea's first 4 GB), stage 6 7, checks 57 | Everything came back: `coredb` 50 tables, last change 4 min old; Immich 589,980 rows in both; originals 52,996 of 52,996; vault 4,524 files; Gitea 6 repositories, all whole. The failure: the `HelmRelease` `immich` gave up after Helm's 5 minutes, while Immich waited for its database. Now `timeout: 30m` and `RetryOnFailure`; the drill's Immich then repaired itself. `homelab-restore` now also waits until Flux reports everything ready. Next: one run with no failure |
 | 2026-12-26 | drill, by `homelab-restore`, all of the library, Gitea included | A, stages 0–6 and 8 | **PASS, the first clean run**: one start, no stop, 0 failed, 0 not checked | 98 min unattended (21:34 to 23:12): stages 1 to 3 15, stage 4 6, stage 5 13, stage 6 8, checks 56. The library was already on the 1 TB disk: a real loss adds about 3 h to download it | `coredb` 50 tables, last change 3 min old; Immich 589,980 rows in both; originals 52,996 of 52,996; vault 4,524 files; Gitea 6 repositories, all whole. One download of Cilium's chart timed out and was retried by the script. Checked again the next morning: `homelab-verify` reported one expired login that CORE had deleted since; it no longer counts sessions as lost rows. Still never run: real mode |
+| 2026-12-29 | drill, by `homelab-restore`, all of the library, Gitea included | A, stages 0–6 and 8 | **PASS, with one false alarm** in check 2, and one stop | 110 min with the stop (19:41 to 21:31): stage 1 under 1, first connectivity test 11, stage 3 again 7, stage 4 5, stage 5 13, stage 6 8, checks 57. The library was already on the 1 TB disk | The first restore since the scripts read `jobs`. Originals 52,995 of 52,995; vault 4,538 files; Immich 590,187 rows in the dump, 591,081 restored; `coredb` 50 tables, last change 5 min old; Gitea 6 repositories, all whole. The stop: one GitHub Pages address did not answer, CoreDNS came 3 minutes late, `hubble-relay` restarted twice, and `check-log-errors` fails on any restart (79 of 80 passed); continued with `--skip-connectivity`. The false alarm: `corefinance.income_tags` 25 -> 24, a row deleted in production after the dump; production had the same 24. Fixed: small tables may lose 2 rows, and `hubble-relay` is renewed before the test (not run on a cluster yet). Still never run: real mode |

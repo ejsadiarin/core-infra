@@ -15,7 +15,7 @@ retry() {   # up to 5 tries: one slow answer from the internet must not end a re
   local n
   for n in 1 2 3 4 5; do
     if "$@"; then return 0; fi
-    [ "$n" = 5 ] || { say "try $n of 5 failed, again in $((n * 5)) s"; sleep $((n * 5)); }
+    [ "$n" = 5 ] || { say "try $n of 5 failed, again in $((n * 5)) s" >&2; sleep $((n * 5)); }
   done
   return 1
 }
