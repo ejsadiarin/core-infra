@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # backup-alert <unit>: posts to ntfy that a systemd unit failed. Started by
 # OnFailure=. Never sends the log: it can hold file names.
-# With /etc/backup-check/env (sirius) it uses that token and topic. Without it
-# (homelab) it posts to `backups`, which takes messages without signing in.
+# With /etc/backup-check/env (the machine that runs the check) it uses that token and topic. Without it
+# it posts to `backups`, which takes messages without signing in.
 set -uo pipefail
 NTFY_URL=https://ntfy.lab.ejsadiarin.com NTFY_TOPIC=backups NTFY_TOKEN=
 [ -r /etc/backup-check/env ] && . /etc/backup-check/env

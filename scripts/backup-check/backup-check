@@ -1,24 +1,36 @@
 #!/usr/bin/env bash
-# Daily backup check (homelab-backup-restore.md section 2.3). Runs on sirius
-# as root from backup-check.timer, and posts to ntfy only when something is
-# stale or failed. Reads /etc/backup-check/env (see env.example).
+# Daily backup check (homelab-backup-restore.md section 2.3). Runs as root from
+# backup-check.timer on the machine "jobs" names, and posts to ntfy only when
+# something is stale or failed. Reads /etc/backup-check/env (see env.example).
+#
+#   backup-check             check, alert, ping
+#   backup-check --dry-run   check only, from any machine with a kubeconfig
 #
 # When all is fresh and ntfy takes the token, it pings HEARTBEAT_URL, an outside
 # check that emails when a ping is missing: silence then means "all good" only
 # because something else is listening for it.
 #
 # CloudNativePG is skipped, not failed, until a Cluster exists. A missing
-# RESTIC_ENV fails; RESTIC_ENV=skip leaves restic out on purpose.
-#
-# Test from the laptop, read-only and without posting:
-#   ENV_FILE=/dev/null RESTIC_ENV=skip KUBECTL=kubectl DRY_RUN=1 ./backup-check
+# RESTIC_ENV fails; RESTIC_ENV=skip leaves restic out on purpose. A dry run on a
+# machine without restic's credentials says that it left restic out.
 set -uo pipefail
 
 ENV_FILE=${ENV_FILE:-/etc/backup-check/env}
 # shellcheck disable=SC1090
 [ -r "$ENV_FILE" ] && . "$ENV_FILE"
-KUBECTL=${KUBECTL:-k3s kubectl}
 DRY_RUN=${DRY_RUN:-0}
+case ${1:-} in '') ;; --dry-run) DRY_RUN=1 ;; *) echo "unknown option $1 (--dry-run)"; exit 2 ;; esac
+JOBS=${BACKUP_JOBS:-$(dirname "$(readlink -f "$0")")/jobs}
+# On a k3s server root has its own way in; anywhere else a kubeconfig (KUBECONFIG
+# in the env file, or the usual places)
+if [ -z "${KUBECTL:-}" ]; then
+  if [ "$(id -u)" = 0 ] && [ -r /etc/rancher/k3s/k3s.yaml ]; then KUBECTL="k3s kubectl"
+  else
+    KUBECTL=kubectl
+    [ -n "${KUBECONFIG:-}" ] || [ ! -r "${HOME:-/root}/.kube/homelab.yaml" ] || KUBECONFIG=${HOME:-/root}/.kube/homelab.yaml
+    [ -z "${KUBECONFIG:-}" ] || export KUBECONFIG
+  fi
+fi
 ETCD_MAX_H=${ETCD_MAX_H:-7}
 MAX_H=${MAX_H:-26}
 
@@ -99,15 +111,24 @@ fi
 
 # --- restic: the host files (homelab-backup-restore.md section 2.5)
 # As the owner of the env file, not as root: root should not run a user's file.
+if [ "$DRY_RUN" = 1 ] && [ -z "${RESTIC_ENV:-}" ]; then
+  RESTIC_ENV=${HOME:-/root}/services/restic/restic-env
+  [ -r "$RESTIC_ENV" ] && command -v restic >/dev/null || { RESTIC_ENV=skip; echo "restic: not looked at, this machine has no restic or no credentials for it"; }
+fi
 if [ "${RESTIC_ENV:-}" = skip ]; then
   note "restic: skipped (RESTIC_ENV=skip)"
 elif [ ! -r "${RESTIC_ENV:-}" ]; then
   fail "restic: not checked, RESTIC_ENV is missing or not a readable file ('${RESTIC_ENV:-}')"
 else
   ru=$(stat -c %U "$RESTIC_ENV")
-  restic_as() { runuser -u "$ru" -- env HOME="$(getent passwd "$ru" | cut -d: -f6)" bash -c '. "$1" && shift && exec restic "$@"' _ "$RESTIC_ENV" "$@"; }
+  as=(); [ "$(id -u)" != 0 ] || as=(runuser -u "$ru" --)
+  restic_as() { "${as[@]}" env HOME="$(getent passwd "$ru" | cut -d: -f6)" bash -c '. "$1" && shift && exec restic "$@"' _ "$RESTIC_ENV" "$@"; }
   if j=$(restic_as snapshots --no-lock --json 2>/dev/null); then
-    for job in sirius/photos sirius/vault sirius/feed homelab/settings; do
+    # From the machine that "jobs" names: a copy saved by hand somewhere else
+    # doesn't hide that the nightly one stopped
+    mapfile -t jobs < <(awk '!/^#/ && NF && $1 != "check" {print $2 "/" $1}' "$JOBS")
+    [ "${#jobs[@]}" -gt 0 ] || fail "restic: $JOBS names no jobs"
+    for job in "${jobs[@]}"; do
       check_fresh "restic, ${job#*/} on ${job%/*}" "$(jq -r --arg h "${job%/*}" --arg t "${job#*/}" \
         '[.[] | select(.hostname == $h and (.tags // [] | index($t))) | .time] | max // empty' <<<"$j")" "$MAX_H"
     done

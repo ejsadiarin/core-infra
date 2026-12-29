@@ -1,0 +1,14 @@
+# Which machine backs up what. Everything reads this file: the installer, the
+# jobs, the daily check, ,backup-now and homelab-restore.
+#
+# To move a job, or add a machine: change its line, push, and run
+# scripts/,backup-install <old machine> <new machine>.
+# A job may have a line for each of several machines (settings, for example).
+# ~ is the home of the user the backups run as. No spaces in a path.
+#
+# job       machine   what it backs up
+photos      sirius    ~/services/immich/library
+vault       sirius    ~/vault
+feed        sirius    ~/services/coreban-attachments
+settings    homelab   ~/services/traefik ~/services/glance ~/services/bentopdf ~/services/ntfy ~/services/gitea/docker-compose.yml ~/services/immich/.env ~/services/immich/docker-compose.yml
+check       sirius

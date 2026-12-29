@@ -1,30 +1,68 @@
 #!/usr/bin/env bash
-# Install or update the backup jobs: sudo bash install, from this folder, on
-# sirius and on homelab. Each gets its own. Safe to run again. Leaves the token
-# in /etc/backup-check/env alone.
-set -euo pipefail; cd "$(dirname "$0")"
-[ "$(id -u)" = 0 ] || { echo "STOP: run it with sudo"; exit 1; }
-E=/home/ejs/services/restic/restic-env
-[ -s $E ] || { echo "STOP: no $E: restore it from the off-site store first"; exit 1; }
-for c in restic jq curl; do command -v $c >/dev/null || { echo "STOP: $c is not installed"; exit 1; }; done
-case $(hostname) in
-  sirius)
-    [ -s /etc/backup-check/env ] || { echo "STOP: no /etc/backup-check/env: see homelab-backup-restore.md 2.3"; exit 1; }
-    grep -q '^RESTIC_ENV=' /etc/backup-check/env || echo "RESTIC_ENV=$E" >> /etc/backup-check/env
-    jobs=(backup-check backup-photos backup-vault)
-    # The others must not wait for the Feed's token. Until it is there, backup-check reports the Feed
-    if command -v rclone >/dev/null && [ -s /home/ejs/services/restic/feed-r2-env ]; then jobs+=(backup-feed)
-    else echo "SKIPPED backup-feed: it needs rclone and its R2 token (homelab-backup-restore.md 2.6)"; fi ;;
-  homelab)
-    jobs=(backup-settings)
-    # Gitea is on the cluster since 2026-12-26: its old job goes
-    systemctl disable -q --now backup-gitea.timer 2>/dev/null || true
-    rm -f /usr/local/bin/backup-gitea /etc/systemd/system/backup-gitea.service /etc/systemd/system/backup-gitea.timer ;;
-  *) echo "STOP: run on sirius or homelab"; exit 1 ;;
-esac
-install -m 755 "${jobs[@]}" backup-alert /usr/local/bin/
-for j in "${jobs[@]}"; do install -m 644 "$j.service" "$j.timer" /etc/systemd/system/; done
-install -m 644 backup-alert@.service /etc/systemd/system/
+# Install or update the backup jobs on this machine: sudo bash install, from this
+# folder, on any machine. "jobs" says which are this machine's; a job that is no
+# longer its own is taken off. Safe to run again. Credentials are never touched.
+# From the laptop, scripts/,backup-install does this on every machine at once.
+#
+#   install            what "jobs" gives this machine
+#   install --remove   everything off this machine (backups and credentials stay)
+set -euo pipefail; cd "$(dirname "$(readlink -f "$0")")"
+stop() { echo "STOP: $*"; exit 1; }
+[ "$(id -u)" = 0 ] || stop "run it with sudo"
+command -v systemctl >/dev/null || stop "this machine has no systemd: run the jobs by hand or from cron"
+owner=${BACKUP_OWNER:-${SUDO_USER:-}}
+[ -n "$owner" ] && [ "$owner" != root ] || stop "run it with sudo as the user the backups run as, or set BACKUP_OWNER"
+home=$(getent passwd "$owner" | cut -d: -f6); [ -d "$home" ] || stop "no home folder for $owner"
+me=${BACKUP_HOST:-$(hostname -s)}
+E=$home/services/restic/restic-env C=/etc/backup-check/env D=/usr/local/lib/homelab-backup U=/etc/systemd/system
+all=(photos vault feed settings check)
+. ./backup-lib.sh; set -e; umask 022
+
+mine=" $(awk -v m="$me" '!/^#/ && $2 == m {print $1}' jobs | paste -sd' ') "
+if [ "${1:-}" = --remove ]; then mine=" "
+elif [ "$mine" = "  " ]; then stop "jobs gives $me nothing. Add a line for it, or take the jobs off with --remove"; fi
+
+take_off() { systemctl disable -q --now "backup-$1.timer" 2>/dev/null || true; rm -f "$U/backup-$1.service" "$U/backup-$1.timer"; }
+lacks() { # lacks <job>: what is missing for it, in words
+  local c
+  for c in restic jq flock; do command -v $c >/dev/null || { echo "$c is not installed"; return; }; done
+  ! restic_old || { echo "restic is older than $RESTIC_MIN: https://github.com/restic/restic/releases"; return; }
+  [ -s "$E" ] || { echo "no restic credentials: backup-credentials restic"; return; }
+  case $1 in
+    feed) command -v rclone >/dev/null || { echo "rclone is not installed"; return; }
+          [ -s "$(dirname "$E")/feed-r2-env" ] || echo "no R2 token: backup-credentials feed" ;;
+    check) command -v curl >/dev/null || { echo "curl is not installed"; return; }
+           [ -s $C ] || echo "no ntfy token: sudo backup-credentials check" ;;
+  esac
+}
+
+if [ "$mine" != " " ]; then
+  # The scripts first, all of them: any job can then be run here by hand
+  install -d -m 755 $D $U
+  install -m 755 backup-photos backup-vault backup-feed backup-settings backup-check backup-alert backup-credentials $D/
+  install -m 644 backup-lib.sh jobs $D/
+  for f in photos vault feed settings check alert credentials; do ln -sfn "$D/backup-$f" "/usr/local/bin/backup-$f"; done
+  install -m 644 backup-alert@.service $U/
+fi
+missing=0 on=()
+for j in "${all[@]}"; do
+  if [[ $mine != *" $j "* ]]; then
+    [ ! -e "$U/backup-$j.timer" ] || { take_off "$j"; echo "TAKEN OFF  backup-$j: jobs gives it to another machine"; }
+    continue
+  fi
+  why=$(lacks "$j")
+  if [ -n "$why" ]; then echo "NOT READY  backup-$j: $why. Then run this again"; missing=1; continue; fi
+  if [ "$j" = check ] && ! grep -q '^RESTIC_ENV=' $C; then echo "RESTIC_ENV=$E" >>$C; fi
+  sed "s/@OWNER@/$owner/" "backup-$j.service" >"$U/backup-$j.service"
+  install -m 644 "backup-$j.timer" $U/
+  on+=("backup-$j.timer")
+done
+if [ "$mine" = " " ]; then
+  for f in photos vault feed settings check alert credentials; do rm -f "/usr/local/bin/backup-$f"; done
+  rm -rf $D "$U/backup-alert@.service"
+fi
 systemctl daemon-reload
-systemctl enable --now "${jobs[@]/%/.timer}"
-echo "INSTALLED on $(hostname)"; systemctl list-timers --no-pager 'backup-*'
+[ ${#on[@]} = 0 ] || systemctl enable -q --now "${on[@]}"
+if [ $missing = 1 ]; then echo "PARTLY INSTALLED on $me: see NOT READY above"; else echo "INSTALLED on $me:${mine% }"; fi
+systemctl list-timers --no-pager 'backup-*' || true
+exit $missing

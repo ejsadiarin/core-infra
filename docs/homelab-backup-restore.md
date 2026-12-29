@@ -254,7 +254,7 @@ nothing listens.
 1. Make a free account at Healthchecks.io, with an email address you read, and
    add a check: period 1 day, grace 2 hours. Copy its ping URL. It is a secret:
    whoever has it can fake a ping.
-2. On `sirius`, `sudoedit /etc/backup-check/env` and add `HEARTBEAT_URL=<the URL>`.
+2. On `sirius`: `sudo backup-credentials check`, and paste it. It is not shown.
 3. `sudo systemctl start backup-check`, and see the ping arrive on the site.
 4. Prove the email: `sudo systemctl disable --now backup-check.timer`, wait for
    the email (about a day), then `sudo systemctl enable --now backup-check.timer`.
@@ -262,33 +262,23 @@ nothing listens.
 Give the restic timer an `OnFailure=` unit that posts to the same topic, so
 a failed nightly is reported the same morning.
 
-**Install** (laptop, then `sirius`). The token goes from ntfy to `sirius`
-without being printed. The ntfy CLI writes to stderr, so the `2>&1` is what
-puts the token in the pipe; without it, the token prints on screen and must
-be revoked (`ntfy token remove`):
+**Install.** Make the token once, on the laptop, then give it to the machine
+that runs the check, which asks for it and tries it. The ntfy CLI writes to
+stderr, hence the `2>&1`:
 
 ```sh
 kubectl -n ntfy exec deploy/ntfy -- sh -c 'NTFY_PASSWORD="$(head -c 24 /dev/urandom | base64)" ntfy user add backup-check'
 kubectl -n ntfy exec deploy/ntfy -- ntfy access backup-check homelab-backups write-only
-kubectl -n ntfy exec deploy/ntfy -- ntfy token add backup-check 2>&1 | grep -o 'tk_[a-z0-9]*' \
-  | ssh sirius 'umask 077; cat > ~/backup-check.token; wc -c < ~/backup-check.token'   # 33
-scp -r core-infra/scripts/backup-check sirius:
+kubectl -n ntfy exec deploy/ntfy -- ntfy token add backup-check 2>&1 | grep -o 'tk_[a-z0-9]*' | wl-copy   # to the clipboard, not the screen
+ssh -t sirius 'sudo bash ~/backup-install/backup-credentials check'       # paste it here
 ```
 
-```sh
-[ "$(hostname)" = sirius ] || echo "STOP: this is not sirius"
-cd ~/backup-check
-sudo install -m 755 backup-check /usr/local/bin/backup-check
-sudo install -m 644 backup-check.service backup-check.timer /etc/systemd/system/
-sudo install -d -m 700 /etc/backup-check
-awk -v f="$HOME/backup-check.token" 'BEGIN{getline t < f} /^NTFY_TOKEN=/{print "NTFY_TOKEN=" t; next} 1' env.example \
-  | sudo sh -c 'umask 077; cat > /etc/backup-check/env'
-sudo grep -c '^NTFY_TOKEN=tk_' /etc/backup-check/env       # 1
-rm ~/backup-check.token && cd && rm -r ~/backup-check
-sudo systemctl daemon-reload && sudo systemctl enable --now backup-check.timer
-```
+Then install it with the other jobs (2.5). The check can run on any machine: on
+one that isn't a k3s server, put a kubeconfig that root can read in
+`/etc/backup-check/env` (`KUBECONFIG=…`). By hand, from any machine with a
+kubeconfig, changing and sending nothing: `scripts/backup-check/backup-check --dry-run`.
 
-To change the script later, use the installer in 2.5; the env file stays.
+To change the script later, use `,backup-install` (2.5); the env file stays.
 `scripts/backup-check/test-backup-check` tests the script against a made-up
 cluster and ntfy: run it after a change.
 
@@ -315,7 +305,9 @@ the morning's notification arrives.
 The nightly jobs each run by themselves, so one that fails does not stop the
 others, and 2.3 checks them all in one place. `,backup-now`
 (`core-infra/scripts/,backup-now`) starts the same backups by hand, waits, and
-prints one pass/fail list. Run it on the laptop before anything risky:
+prints one pass/fail list. Run it before anything risky, from any machine with
+`kubectl`, `jq`, a kubeconfig of the cluster and SSH to the machines in 2.5. It
+knows the cluster by what Flux runs on it, so it refuses the drill's:
 
 ```sh
 ,backup-now               # everything
@@ -327,7 +319,7 @@ prints one pass/fail list. Run it on the laptop before anything risky:
 |---|---|
 | Databases | A CloudNativePG base backup of every `Cluster` |
 | Volumes | Longhorn's `nightly-b2`, a check that every volume has a new backup, then `nightly-system` |
-| Host files | The four jobs of 2.5 over SSH: photos, vault and Feed on `sirius`, settings on `homelab` |
+| Host files | The restic jobs of 2.5, each on its machine, over SSH |
 | etcd | Only its age: k3s snapshots it every 6 hours |
 
 Each run counts towards what Longhorn keeps (14 volume and 7 system backups),
@@ -339,6 +331,10 @@ drill.
 
 Four restic jobs, each a script with a systemd timer on the machine that holds
 the files. They don't need the cluster, so they also run while it is down.
+
+**Which machine backs up what is in one file, `scripts/backup-check/jobs`.** The
+installer, the jobs, the daily check, `,backup-now` and `homelab-restore` all read it.
+Nothing else names a machine. Today:
 
 | Time | Script | On | What | restic tag |
 |---|---|---|---|---|
@@ -362,19 +358,55 @@ A failure is reported twice:
 Without the restic password or the access keys they stop and say which one is
 missing; both come from the off-site store.
 
-Install or update, on both machines (safe to run again; each gets its own jobs):
+**Install or update**, on the laptop. Needed after a change in
+`scripts/backup-check/`, not on a schedule. Safe to run again; credentials are
+never touched:
 
 ```sh
-for h in sirius homelab; do rsync -a --delete scripts/backup-check/ $h:backup-install/; done   # on orion
-sudo bash ~/backup-install/install                       # on sirius, and on homelab
+scripts/,backup-install --status   # changes nothing: which machines are up to date?
+scripts/,backup-install            # every machine in jobs; asks for each one's sudo password
 ```
+
+It copies the folder to `~/backup-install` on each machine and runs `install` there,
+which puts the scripts in `/usr/local/lib/homelab-backup`, links them in
+`/usr/local/bin`, sets up the timers of that machine's jobs, and takes off those that
+moved away. It names what a job still lacks ("NOT READY").
+
+**A new machine, or a job that moves:**
+
+1. On it, install `restic` (0.16 or newer: Debian 12's is too old), `jq`, `curl`, and
+   `rclone` for the Feed.
+2. Change the job's line in `jobs`, push, and run `scripts/,backup-install <old> <new>`.
+   The first time it says what is missing.
+3. Give it the credentials. Each asks, tries the values, prints none, and leaves what
+   works alone:
+
+   ```sh
+   bash ~/backup-install/backup-credentials restic       # from the off-site store
+   bash ~/backup-install/backup-credentials feed         # only for the Feed: 2.6
+   sudo bash ~/backup-install/backup-credentials check   # only for the daily check: 2.3
+   ```
+
+4. Run `,backup-install <new>` again, then the job by its name: `BACKUP OK`. The first
+   run reads every file, but uploads only what the repository lacks.
+
+| By hand | |
+|---|---|
+| `backup-vault --check` | Only proves the newest snapshot |
+| `backup-vault --here` | On a machine that `jobs` doesn't give the job to. Without it, it stops: that copy may be older. Such a snapshot carries that machine's name, so the daily check still notices when the nightly one stops, and a restore doesn't take it by mistake |
+| `backup-vault --path <folder>` | The files are somewhere else |
+
+A failed upload is tried three times, a few minutes apart. Two runs of one job
+never overlap: the second waits.
+`scripts/backup-check/test-backup-jobs` runs all of this in throwaway Debian,
+Ubuntu and Fedora containers: run it after a change.
 
 **Verify**, on the machine:
 
 ```sh
 sudo systemctl start backup-vault.service; journalctl -u backup-vault -n 8 -o cat   # BACKUP OK; the same for each job
 sudo systemctl start backup-alert@test.service           # the phone: "test failed on <machine>"
-sudo systemctl start backup-check.service; journalctl -u backup-check -n 17 -o cat  # sirius: four "restic, …" lines, all fresh
+sudo systemctl start backup-check.service; journalctl -u backup-check -n 17 -o cat  # on the check's machine: four "restic, …" lines, all fresh
 ```
 
 `backup-gitea`, Gitea's own export, ran until Gitea moved to the cluster on
@@ -401,11 +433,11 @@ off-site store: make a new one.
 1. Cloudflare → R2 → **Manage API tokens** → **Create API token**: name
    `feed-backup`, **Object Read only**, **Apply to specific buckets only** →
    `coreban-attachments`, TTL forever.
-2. On `sirius`; it asks for the three values that page shows, and prints none:
+2. On the Feed's machine (`sirius`); it asks for the three values that page shows, and prints none:
 
    ```sh
    sudo apt install rclone
-   bash ~/backup-install/feed-r2-token
+   bash ~/backup-install/backup-credentials feed
    sudo bash ~/backup-install/install
    sudo systemctl start backup-feed.service; journalctl -u backup-feed -n 8 -o cat --no-pager   # BACKUP OK
    ```

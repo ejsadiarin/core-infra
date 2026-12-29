@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Tests backup-check's alert and heartbeat against a made-up cluster and ntfy on
+# Tests backup-check's alert and heartbeat, and backup-credentials check, against a made-up cluster and ntfy on
 # localhost. Touches nothing real, takes a few seconds: ./test-backup-check
 # SCRIPT=<file> tests another copy.
 set -uo pipefail
@@ -63,4 +63,19 @@ echo 2 > "$t/refuse"
 try "ntfy still starting: the alert arrives in the end" 1 "POST /homelab-backups 200" DUMP_AGE="27 hours ago"
 try "RESTIC_ENV missing: alerts" 1 "POST /homelab-backups 200" RESTIC_ENV=
 try "a dry run: sends nothing" 0 "!." DRY_RUN=1
+
+# backup-credentials check, as root of a user namespace: nothing outside $t is written
+cred() { # cred <name> <want exit code> <want in the output> <answers> <options...>
+  local name=$1 rc=$2 want=$3 in=$4 got; shift 4
+  printf "$in" | unshare -r env ENV_FILE="$t/etc/env" bash "$here/backup-credentials" check "$@" >"$t/out" 2>&1; got=$?
+  if [ $got = "$rc" ] && grep -q -- "$want" "$t/out" && ! grep -q "good\|/beat" "$t/out"; then echo "PASS  $name"
+  else bad=1; echo "FAIL  $name (exit $got, want $rc): $(tail -2 "$t/out")"; fi
+}
+mkdir -p "$t/etc"; printf 'NTFY_URL=%s\nRESTIC_ENV=skip\n' "$url" > "$t/etc/env"
+cred "credentials: a wrong token is not saved" 1 "nothing saved" "revoked\n"
+cred "credentials: a token, no heartbeat yet" 0 "heartbeat: not set" "good\n\n"
+cred "credentials: the heartbeat added later" 0 "heartbeat: set" "$url/beat\n"
+cred "credentials: nothing to do" 0 "OK: the token works" ""
+if grep -q '^RESTIC_ENV=skip$' "$t/etc/env" && [ "$(grep -c '^NTFY_TOKEN=good$' "$t/etc/env")" = 1 ]; then echo "PASS  credentials: the other settings stay"; else bad=1; echo "FAIL  credentials: the other settings"; fi
+try "all fresh, with the settings it wrote" 0 "GET /beat 200" ENV_FILE="$t/etc/env" RESTIC_ENV=skip
 exit $bad

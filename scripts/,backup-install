@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+# Put the backup jobs on every machine that backup-check/jobs names, or update
+# them. Safe to run again; needed only after a change in backup-check/. Asks for
+# each machine's sudo password. Credentials are never touched.
+#
+#   ,backup-install                every machine in jobs
+#   ,backup-install sirius zolt    these: also one whose last job just moved away
+#   ,backup-install --status       changes nothing: which machines are up to date?
+set -uo pipefail
+src=$(cd "$(dirname "$(readlink -f "$0")")/backup-check" && pwd)
+status=0; case ${1:-} in --status) status=1; shift ;; -*) sed -n '2,/^set /p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 2 ;; esac
+machines=("$@"); [ $# -gt 0 ] || mapfile -t machines < <(awk '!/^#/ && NF {print $2}' "$src/jobs" | sort -u)
+me=$(hostname -s) failed=()
+scripts='backup-photos backup-vault backup-feed backup-settings backup-check backup-alert backup-credentials backup-lib.sh jobs'
+want=$(cd "$src" && cat $scripts | sha256sum)
+for m in "${machines[@]}"; do
+  echo "== $m"
+  on=(ssh -o ConnectTimeout=15 "$m"); t=(ssh -t -o ConnectTimeout=15 "$m"); [ "$m" != "$me" ] || { on=(bash -c); t=(bash -c); }
+  if [ $status = 1 ]; then
+    got=$("${on[@]}" "cd /usr/local/lib/homelab-backup 2>/dev/null && cat $scripts 2>/dev/null | sha256sum") || got=""
+    if [ "$got" = "$want" ]; then echo "up to date"; else echo "NOT up to date: ,backup-install $m"; failed+=("$m"); fi
+    continue
+  fi
+  jobs=$(awk -v m="$m" '!/^#/ && $2 == m {print $1}' "$src/jobs"); opt=""; [ -n "$jobs" ] || opt=" --remove"
+  tar -C "$src" -cf - . | "${on[@]}" 'rm -rf ~/backup-install.new && mkdir ~/backup-install.new && tar -C ~/backup-install.new -xf - && rm -rf ~/backup-install && mv ~/backup-install.new ~/backup-install' &&
+    "${t[@]}" "sudo bash ~/backup-install/install$opt" || failed+=("$m")
+done
+echo
+if [ ${#failed[@]} = 0 ]; then echo "ALL GOOD"; else echo "LOOK AT: ${failed[*]}"; exit 1; fi

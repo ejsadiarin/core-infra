@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
-# Start every backup now, wait, and print one pass/fail list. Run it on the
-# laptop before a risky change; the nightly jobs run without it.
+# Start every backup now, wait, and print one pass/fail list. Run it before a
+# risky change; the nightly jobs run without it. It runs on any machine with
+# kubectl, jq and a kubeconfig of the cluster (KUBECONFIG, ~/.kube/homelab.yaml,
+# or a k3s server's own), and, for the host files, SSH to the machines that hold them.
 #
 #   ,backup-now               everything
 #   ,backup-now --no-restic   the cluster only (a few minutes)
@@ -10,8 +12,7 @@
 #   databases    a CloudNativePG base backup of every Cluster
 #   volumes      Longhorn's nightly-b2, then nightly-system (in that order: a
 #                system backup points at the newest volume backups it finds)
-#   host files   backup-photos, backup-vault and backup-feed on sirius,
-#                backup-settings on homelab
+#   host files   the restic jobs, each on the machine that backup-check/jobs names
 # etcd is only checked: k3s snapshots it every 6 hours by itself.
 #
 # A run counts towards what Longhorn keeps (14 volume, 7 system backups), so
@@ -19,8 +20,6 @@
 # Guide: docs/homelab-backup-restore.md section 2.4.
 set -uo pipefail
 
-API=https://k3s.lab.ejsadiarin.com:6443
-export KUBECONFIG=${KUBECONFIG:-$HOME/.kube/homelab.yaml}
 here=$(cd "$(dirname "$(readlink -f "$0")")" && pwd)
 
 restic=1 check=0
@@ -32,8 +31,15 @@ for a in "$@"; do
   esac
 done
 
-[ "$(kubectl config view --minify -o jsonpath='{.clusters[0].cluster.server}')" = "$API" ] ||
-  { echo "STOP: kubectl does not point at $API"; exit 1; }
+for c in kubectl jq; do command -v $c >/dev/null || { echo "STOP: $c is not installed"; exit 1; }; done
+if [ -z "${KUBECONFIG:-}" ]; then
+  for f in "$HOME/.kube/homelab.yaml" /etc/rancher/k3s/k3s.yaml; do [ -r "$f" ] && { export KUBECONFIG=$f; break; }; done
+fi
+# By what Flux runs there, not by address: true from any machine, and after a rebuild.
+# The drill's cluster says ./clusters/drill
+where=$(kubectl --request-timeout=20s -n flux-system get kustomizations.kustomize.toolkit.fluxcd.io flux-system -o jsonpath='{.spec.path}') ||
+  { echo "STOP: no answer from the cluster (kubeconfig: ${KUBECONFIG:-the default one})"; exit 1; }
+[ "$where" = ./clusters/homelab ] || { echo "STOP: this kubeconfig is for ${where:-another cluster}, not for ./clusters/homelab"; exit 1; }
 
 start=$(date +%s)
 id=now-$(date +%Y%m%d-%H%M%S)
@@ -44,8 +50,15 @@ bad() { say "FAIL  $*"; }
 
 database() { # <namespace> <cluster>
   local ns=$1 c=$2 b=$2-$id s="" i
-  kubectl cnpg backup "$c" -n "$ns" --backup-name "$b" --method plugin \
-    --plugin-name barman-cloud.cloudnative-pg.io >/dev/null || { bad "database $ns/$c: could not start"; return 1; }
+  kubectl create -f - >/dev/null <<YAML || { bad "database $ns/$c: could not start"; return 1; }
+apiVersion: postgresql.cnpg.io/v1
+kind: Backup
+metadata: {name: $b, namespace: $ns}
+spec:
+  cluster: {name: $c}
+  method: plugin
+  pluginConfiguration: {name: barman-cloud.cloudnative-pg.io}
+YAML
   for ((i = 0; i < 360; i++)); do
     s=$(kubectl -n "$ns" get backups.postgresql.cnpg.io "$b" -o jsonpath='{.status.phase}' 2>/dev/null)
     case $s in
@@ -98,17 +111,18 @@ if [ "$check" = 0 ]; then
   for p in "${pids[@]}"; do wait "$p" || failed=1; done
 
   if [ "$restic" = 1 ]; then
-    for j in sirius/backup-photos sirius/backup-vault sirius/backup-feed homelab/backup-settings; do
-      say "started: ${j#*/} on ${j%/*}"
-      if ssh "${j%/*}" "/usr/local/bin/${j#*/}" </dev/null; then pass "${j#*/} on ${j%/*}"
-      else bad "${j#*/} on ${j%/*}"; failed=1; fi
-    done
+    while read -r j m <&3; do
+      say "started: backup-$j on $m"
+      run=(ssh -o ConnectTimeout=15 "$m"); [ "$m" != "$(hostname -s)" ] || run=()
+      if "${run[@]}" "/usr/local/bin/backup-$j" </dev/null; then pass "backup-$j on $m"
+      else bad "backup-$j on $m"; failed=1; fi
+    done 3< <(awk '!/^#/ && NF && $1 != "check" {print $1, $2}' "$here/backup-check/jobs")
   fi
 fi
 
 echo
-say "age of every cluster backup:"
-if ENV_FILE=/dev/null RESTIC_ENV=skip KUBECTL=kubectl DRY_RUN=1 "$here/backup-check/backup-check"; then :; else failed=1; fi
+say "age of every backup:"
+if ENV_FILE=/dev/null KUBECTL=kubectl "$here/backup-check/backup-check" --dry-run; then :; else failed=1; fi
 
 echo
 if [ "$failed" = 0 ]; then echo "ALL GOOD"; else echo "SOMETHING FAILED: see the FAIL lines above"; fi

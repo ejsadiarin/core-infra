@@ -1,0 +1,107 @@
+#!/usr/bin/env bash
+# Runs the backup jobs and the installer for real on machines that have never
+# seen them: throwaway Debian, Ubuntu and Fedora containers, another user, another
+# home, a restic repository and an "R2" of their own. Touches nothing real.
+# Needs Docker. A minute or two: ./test-backup-jobs [image...]
+# Debian 12 is there for its restic, which is too old: it must say so.
+set -uo pipefail
+here=$(cd "$(dirname "$(readlink -f "$0")")" && pwd); id=backup-test-$$
+images=("$@"); [ $# -gt 0 ] || images=(debian:13 ubuntu:24.04 fedora:latest debian:12)
+t=$(mktemp -d); trap 'docker rm -f $(docker ps -aq --filter name=$id) >/dev/null 2>&1; docker network rm $id >/dev/null 2>&1; docker volume rm $(docker volume ls -q --filter name=$id) >/dev/null 2>&1; rm -rf "$t"' EXIT
+docker network create $id >/dev/null || exit 1
+
+cat > "$t/inside" <<'S'
+set -uo pipefail
+bad=0
+ok() { # ok <name> <want exit code> <want in the output> <command...>
+  local name=$1 rc=$2 want=$3 out got; shift 3
+  out=$("$@" 2>&1); got=$?
+  if [ $got = "$rc" ] && grep -q -- "$want" <<<"$out"; then echo "PASS  $name"
+  else bad=1; echo "FAIL  $name (exit $got, want $rc and \"$want\")"; sed 's/^/      /' <<<"$out" | tail -8; fi
+}
+useradd -m -d /srv/kim kim; H=/srv/kim
+u() { runuser -u kim -- env HOME=$H RETRY_WAIT=1 PROVE=3 "$@"; }
+# systemctl only takes notes here
+printf '#!/bin/sh\necho "$*" >>/systemctl.log\n' >/usr/local/bin/systemctl; chmod +x /usr/local/bin/systemctl
+cp -r /src /tmp/kit; cd /tmp/kit; chmod -R a+rX .
+cat >jobs <<J
+photos new ~/services/immich/library
+vault new ~/vault
+feed new ~/feed
+settings new ~/etc-a ~/one.conf
+settings other ~/etc-b
+check other
+J
+inst() { env BACKUP_OWNER=kim bash /tmp/kit/install "$@"; }
+
+if [ "$(. ./backup-lib.sh; restic_old && echo old)" = old ]; then
+  ok "a restic too old: the installer says so" 1 "older than" inst
+  exit $bad
+fi
+ok "install without credentials says what is missing" 1 "backup-photos: no restic credentials" inst
+ok "a job says so too" 1 "backup-credentials restic" u backup-vault
+u mkdir $H/repo; u bash -c 'echo pw >~/pw; restic init -q -r ~/repo --password-file ~/pw'
+ok "a wrong password is not saved" 1 "nothing saved" u bash -c "printf '%s\n' $H/repo '' '' nope | backup-credentials restic"
+ok "credentials are taken" 0 SAVED u bash -c "printf '%s\n' $H/repo '' '' pw | backup-credentials restic"
+ok "and left alone the second time" 0 "work already" u backup-credentials restic
+ok "R2 refuses a wrong token" 1 "nothing saved" u bash -c "printf '%s\n' http://$R2:7070 wrongkey wrongsecret | backup-credentials feed"
+B=/r2/coreban-attachments; mkdir -p $B; for i in 1 2 3 4 5 6; do head -c 3000 /dev/urandom >$B/f$i; done
+ok "the Feed's token is taken" 0 "lists 6 files" u bash -c "printf '%s\n' http://$R2:7070 testkey testsecret | backup-credentials feed"
+ok "install" 0 "INSTALLED on new: photos vault feed settings" inst
+ok "install again" 0 "INSTALLED on new" inst
+ok "the units run as that user" 0 "User=kim" cat /etc/systemd/system/backup-vault.service
+ok "no job that isn't this machine's" 0 "" test ! -e /etc/systemd/system/backup-check.timer
+
+u mkdir -p $H/vault/.stfolder $H/vault/.stversions $H/etc-a $H/services/immich/library
+ok "a half-empty library is refused" 1 incomplete u backup-photos
+u bash -c 'cd ~/services/immich/library; for d in library upload profile thumbs encoded-video backups; do mkdir -p $d; touch $d/.immich; echo "p $d" >$d/a.jpg; done
+  for i in $(seq 30); do echo "n $i" >~/vault/"note $i.md"; done; echo old >~/vault/.stversions/x; echo a >~/etc-a/a; echo b >~/one.conf'
+sleep 1.1
+for j in photos vault feed settings; do ok "backup-$j" 0 "BACKUP OK" u backup-$j; done
+ok "a second run, nothing changed" 0 "BACKUP OK" u backup-vault
+ok "--check changes nothing" 0 "BACKUP OK" u backup-vault --check
+u bash -c 'echo changed >~/vault/"note 1.md"'; sleep 1.1
+ok "two at once: the second waits" 0 "BACKUP OK" u bash -c 'backup-vault & backup-vault; r=$?; wait $! && exit $r'
+n=$(u bash -c '. ~/services/restic/restic-env; restic snapshots --json --tag vault' | jq length)
+ok "each run is one snapshot" 0 4 echo "$n"
+ok "no file name is printed" 1 "" bash -c "runuser -u kim -- env HOME=$H PROVE=3 backup-vault | grep note"
+rm $B/f[1-5]
+ok "a mostly emptied R2 stops it" 1 "more than half" u backup-feed
+ok "and goes on when accepted" 0 "BACKUP OK" u backup-feed --accept-deletions
+u mv $H/vault/.stfolder $H/x; ok "a vault without its marker is refused" 1 incomplete u backup-vault; u mv $H/x $H/vault/.stfolder
+
+E=$H/services/restic/restic-env; cp $E /e; sed -i 's#/repo#/gone#' $E
+ok "a repository out of reach: three tries, then it fails" 1 "failed 3 times" u backup-vault; cat /e >$E
+
+o() { u env BACKUP_HOST=other "$@"; }
+ok "another machine is asked for --here" 1 "backed up from new, not from other" o backup-vault
+ok "and backs up with it" 0 "from other" o backup-vault --here
+u cp -r $H/vault $H/elsewhere; ok "from another folder too" 0 "BACKUP OK" o backup-vault --here --path $H/elsewhere
+ok "its settings are its own" 1 "no $H/etc-b" o backup-settings
+ok "root is refused" 1 "without sudo" backup-vault
+
+sed -i '/^feed /d; s/^vault new/vault other/' jobs
+ok "a job that moved away is taken off" 0 "TAKEN OFF  backup-vault" inst
+ok "its timer is gone" 0 "" test ! -e /etc/systemd/system/backup-vault.timer
+ok "a machine without jobs is not emptied by mistake" 1 "nothing" env BACKUP_HOST=third BACKUP_OWNER=kim bash /tmp/kit/install
+ok "--remove takes all off" 0 INSTALLED inst --remove
+ok "the scripts are gone" 0 "" test ! -e /usr/local/lib/homelab-backup
+ok "the credentials stay" 0 restic-env ls $H/services/restic
+exit $bad
+S
+one() { # one <image> <number>: a fake R2 and a machine of its own
+  local n=$id-$2 r2
+  docker build -q -t "backup-test:${1//[:\/]/-}" - >/dev/null <<D || return 1
+FROM $1
+RUN if command -v apt-get; then apt-get update && apt-get install -y restic rclone jq curl util-linux; \
+  else dnf install -y restic rclone jq curl util-linux findutils diffutils hostname; fi
+D
+  docker run -d --name "$n-r2" --network $id -v "$n:/tmp" versity/versitygw:v1.0.17 --access testkey --secret testsecret --region auto posix /tmp >/dev/null || return 1
+  r2=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$n-r2")
+  timeout 300 docker run --rm --name "$n" --network $id --hostname new -e R2="$r2" -v "$n:/r2" -v "$here:/src:ro" -v "$t/inside:/inside:ro" \
+    --security-opt label=disable "backup-test:${1//[:\/]/-}" bash /inside
+}
+pids=() all=0
+for i in "${!images[@]}"; do one "${images[$i]}" "$i" >"$t/out$i" 2>&1 & pids+=($!); done
+for i in "${!images[@]}"; do wait "${pids[$i]}" || all=1; echo "== ${images[$i]}"; cat "$t/out$i"; done
+exit $all

@@ -170,7 +170,11 @@ if ! done_ 2 && [ $FILES_THERE = no ]; then
   NEED_MOUNT=no
   if [ "$MODE" = drill ] && [ "$LIBRARY" = all ]; then DISK=/dev/sda1; NEED_MOUNT=yes; as_root drill-disk.sh DISK DISK_PASS; fi
   if [ "$LIBRARY" = sample ]; then echo "$YEAR" > "$STATE/sample"; else rm -f "${STATE:?}/sample"; fi
-  as_root files.sh RESTIC_REPOSITORY RESTIC_PASSWORD AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY WANT_VAULT LIBRARY YEAR NEED_MOUNT
+  # The machines whose snapshots count, as the nightly jobs have them. RESTORE_FROM names another
+  PHOTOS_FROM=${RESTORE_FROM:-$(awk '$1 == "photos" {print $2; exit}' "$HERE/../backup-check/jobs")}
+  VAULT_FROM=${RESTORE_FROM:-$(awk '$1 == "vault" {print $2; exit}' "$HERE/../backup-check/jobs")}
+  [ -n "$PHOTOS_FROM" ] && [ -n "$VAULT_FROM" ] || stop "scripts/backup-check/jobs doesn't say who backs up the photos and the vault"
+  as_root files.sh RESTIC_REPOSITORY RESTIC_PASSWORD AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY WANT_VAULT PHOTOS_FROM VAULT_FROM LIBRARY YEAR NEED_MOUNT
   touch "$STATE/files"; T_FILES=$T0
 fi
 
@@ -439,7 +443,7 @@ if [ "$MODE" = real ]; then cat <<'X'
 Left to do by hand (guide 4.10):
   1. The new server token into the password manager:  ssh -t sirius sudo cat /var/lib/rancher/k3s/server/token
   2. homelab advertises the same routes (homelab-k3s.md 13.2)
-  3. The nightly file backups on sirius and homelab: scripts/backup-check/install (guide 2.5)
+  3. The nightly file backups: backup-credentials on each machine, then scripts/,backup-install (guide 2.5)
   4. Tomorrow: the 06:00 backup check passes. Then the databases' read side to the new lineage (2.2)
   5. Delete the GitHub token, and the old deploy key if GitHub lists two
 X
