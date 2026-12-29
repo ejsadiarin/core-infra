@@ -129,6 +129,59 @@ What to do then, and how it is set up:
 [17.3](docs/homelab-k3s.md#173-alerts-to-ntfy-and-a-dead-man-check). Dashboards and logs:
 <https://grafana.lab.ejsadiarin.com> ([17.2](docs/homelab-k3s.md#172-the-helmrelease)).
 
+## An app is misbehaving: which command?
+
+For any app; CORE has its own list, with `,core-status`, in
+[its runbook](https://github.com/ejsadiarin/coregateway/blob/main/docs/runbooks/core-on-k3s.md#6-watch-it).
+All of these only read:
+
+```sh
+export KUBECONFIG=~/.kube/homelab.yaml
+ns=coregateway                                         # the app's namespace
+
+kubectl -n $ns get deploy,rs,pods -o wide              # start here
+kubectl -n $ns describe pod <pod>                      # what Kubernetes saw
+kubectl -n $ns logs <pod> --tail=100                   # what the app saw
+kubectl -n $ns logs <pod> --previous                   # what it said before it crashed
+kubectl -n $ns get events --sort-by=.lastTimestamp     # what happened lately; kept about an hour
+kubectl -n $ns rollout status deploy/<app>             # is the rollout done, or what does it wait for
+kubectl -n $ns rollout history deploy/<app>            # its earlier revisions
+```
+
+| `get` shows | Look at |
+|---|---|
+| A pod crashing, `Pending` or not ready | `describe pod`, then `logs` |
+| Fewer pods than wanted, or none | `describe rs <name>` (`FailedCreate`), then `describe deploy <app>` |
+| Old and new pods side by side for long | The new pod: it usually fails its checks |
+| All ready, but the address doesn't answer | The Service and the HTTPRoute, not the pods |
+| All ready, but the wrong version | The Deployment's image, then [Flux](#did-my-push-go-live) |
+
+**In `describe pod`, read in this order:**
+
+1. **Events**, at the end. None may only mean they have expired.
+2. **State, Last State, Restart Count:** why the container stopped.
+3. **Conditions:** the one that is `False` is the stage it is stuck at.
+4. **Image** and **Node:** the version you expect? Only one node's pods failing?
+
+| Reason | Usually |
+|---|---|
+| `OOMKilled` (137) | Over its memory limit |
+| `Error`, exit code 1 or 2 | The app quit by itself: `logs --previous` |
+| `CrashLoopBackOff` | It keeps stopping, and Kubernetes waits longer before each try |
+| `ImagePullBackOff` | A wrong tag, or no access to the registry |
+| `CreateContainerConfigError` | A Secret or ConfigMap that isn't there |
+
+**`Readiness probe failed: … connection refused` just after a deploy is normal**
+if the pod is ready now: the check came before the app was listening. It is a problem
+when its count (`x3 over 10m`) keeps growing.
+
+**Before pasting output anywhere:** `describe` shows the names of the Secrets a pod
+uses, not their values, but it prints any value written in the manifest itself.
+`kubectl get secret -o yaml` prints the values (base64 hides nothing). Logs can hold
+private data; CORE's can name journal files.
+
+The fix goes in this repository, not in `kubectl edit`: Flux puts back what Git says.
+
 ## Backup and restore
 
 **Backups run by themselves every night, to Backblaze B2.** A failure reaches the
