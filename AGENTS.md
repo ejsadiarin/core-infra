@@ -30,6 +30,6 @@ Checkouts: `orion` (admin access, the secrets key) and `homelab` (`~/personal/co
 
 ## The vault and the journal (strict)
 
-- Agents may read and write **only inside `~/vault/core`**, and write only on `sirius`: `homelab`'s copy is to become receive-only.
+- Agents may read and write **only inside `~/vault/core`**, and write only on `sirius`: `homelab`'s copy is receive-only (since 2026-12-25).
 - `~/vault/Personal/Journal` and `~/vault/assets` hold the owner's personal journal. There, agents may only run scripts that print totals (counts, sizes, whether names match a pattern): **never print a file's name, never open, read, copy, write, move or delete a file**, and never send anything from them anywhere. Logs of `coreban-journal`, and lines about the journal in `coreban-api`'s, `coregateway-api`'s and `web`'s logs, can contain file names: filter them out. VictoriaLogs collects from CORE only the pods listed in `infrastructure/monitoring/release.yaml`: don't add these.
 - Everything else under `~/vault` is off-limits, the restic scripts (`,backup-homelab`, `,verify-backup`) included: they may be run by the owner, not read or edited by agents. Don't change Syncthing's setup.
