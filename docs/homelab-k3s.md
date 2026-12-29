@@ -4519,8 +4519,8 @@ about the Feed (2026-12-23). None blocks the migration:
 in `~/services/restic` on `homelab` and `sirius`, both inside the backup they
 unlock, so a copy on a node never counts. On 2026-12-22 every item above was
 confirmed in the password manager, and on 2026-12-23 `sirius`'s restic files
-were typed from it and opened the repository. The paper copy (section 2) is
-not confirmed yet.
+were typed from it and opened the repository. The owner confirmed the
+paper copy (section 2) on 2026-12-30.
 [`immich-restore-drill.md`](./immich-restore-drill.md) section 3 tests
 exactly this.
 
