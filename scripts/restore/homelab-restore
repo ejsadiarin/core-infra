@@ -242,6 +242,9 @@ etcd-s3-secret-key: $(jq -r .AWS_SECRET_ACCESS_KEY <<<"$s")"; unset s
   for _ in $(seq 60); do if dns; then break; fi; sleep 3; done
   dns || stop "no CoreDNS pod is running"
   if [ "$CONNECTIVITY" = yes ]; then
+    # It restarts while there is no DNS yet, and the test fails on any restart, however old
+    kubectl -n kube-system delete pod -l k8s-app=hubble-relay --timeout=2m >/dev/null
+    kubectl -n kube-system rollout status deploy/hubble-relay --timeout=5m
     say "Cilium's connectivity test, about 13 minutes; full output in $STATE/connectivity"
     if cilium connectivity test --external-target www.google.com. > "$STATE/connectivity" 2>&1; then tail -1 "$STATE/connectivity"
     else

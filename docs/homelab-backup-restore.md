@@ -554,7 +554,7 @@ because a drill has the staging certificate).
 | # | Check | Passes when |
 |---|---|---|
 | 1 | Platform | Every node `Ready`; `flux get kustomizations` and `flux get helmreleases -A` all `Ready` |
-| 2 | `coredb` recovered | The `coredb` cluster has a ready primary. Load the newest gateway `pg_dump` (in the restored `coregateway-backups` volume) into a scratch database on the same cluster: every table's row count in `coredb` is at least the scratch copy's, minus 1 % (rows deleted since the dump). Drop the scratch database |
+| 2 | `coredb` recovered | The `coredb` cluster has a ready primary. Load the newest gateway `pg_dump` (in the restored `coregateway-backups` volume) into a scratch database on the same cluster: every table's row count in `coredb` is at least the scratch copy's, minus 1 % or 2 rows, whichever is more (rows deleted since the dump), and no table lost all its rows. Drop the scratch database |
 | 3 | `coredb` fresh | The recovery ended within 15 minutes of the loss (real), or of the newest WAL in B2 (drill): the `recovery` log line in the first instance. The recovery pod and its log are gone within hours: read it straight after stage 6 |
 | 4 | Immich's database | The same check against the newest nightly dump in `library/backups`, for the asset, album and face tables |
 | 5 | Immich's library | Every original matches its stored SHA-1 ([`immich-k3s-backup-restore.md`](./immich-k3s-backup-restore.md) section 8.2). In a sample drill, every restored original does |

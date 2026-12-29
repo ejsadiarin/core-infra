@@ -1004,7 +1004,8 @@ Two things about the connectivity test:
   because no node has a VLAN. Accept it only when the reason listed is `VLAN
   traffic disallowed by VLAN filter` (a stray fragment beside it is fine).
 
-After a node reboot, `check-log-errors` fails on the pods' restart counts.
+After a node reboot, or when CoreDNS came up late, `check-log-errors` fails on the
+pods' restart counts.
 Restart Cilium's pods first: `kubectl -n kube-system rollout restart ds/cilium
 ds/cilium-envoy deploy/cilium-operator deploy/hubble-relay deploy/hubble-ui`.
 

@@ -36,10 +36,11 @@ platform() {
 
 compare() {   # number, name, dump counts, live counts
   # Logins expire and CORE deletes them, so fewer sessions than in the dump is normal. The table must exist.
+  # Elsewhere up to 1 % may be gone since the dump, or 2 rows in a small table, but never all of them.
   local out
   if [ ! -s "$3" ] || [ ! -s "$4" ]; then fail "$1 $2: no counts to compare"; return; fi
   out=$(LC_ALL=C join -a1 -e MISSING -o 0,1.2,2.2 "$3" "$4" | awk '
-    {d+=$2} $3=="MISSING" {bad=bad" "$1"(missing)"; next} {l+=$3} $1 != "coregateway.sessions" && $3 < $2*0.99 {bad=bad" "$1"("$2"->"$3")"}
+    {d+=$2} $3=="MISSING" {bad=bad" "$1"(missing)"; next} {l+=$3} $1 != "coregateway.sessions" && ($3 < $2*0.99 && $2-$3 > 2 || $2 > 0 && $3 == 0) {bad=bad" "$1"("$2"->"$3")"}
     END {print (bad=="" ? "ok" : "bad"); print NR " tables, " d " rows in the dump, " l " in the database" (bad=="" ? "" : ", behind:" bad)}')
   if [ "$(head -1 <<<"$out")" = ok ]; then pass "$1 $2: $(tail -1 <<<"$out")"; else fail "$1 $2: $(tail -1 <<<"$out")"; fi
 }
