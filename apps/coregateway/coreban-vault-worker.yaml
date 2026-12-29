@@ -54,7 +54,7 @@ spec:
         runAsNonRoot: true
       containers:
         - name: worker
-          image: ghcr.io/ejsadiarin/coreban-api:sha-808358d
+          image: ghcr.io/ejsadiarin/coreban-api:sha-bf6132b
           args: ["./coreban-api", "vault"]
           envFrom:
             - secretRef: {name: coreban-api}
