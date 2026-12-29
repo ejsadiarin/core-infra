@@ -485,14 +485,11 @@ the deletion: they take space, and no note shows them.
 
 ### 2.7 Prove the scripts on another machine
 
-**Under way on `drill` since 2026-12-29, not finished.** Passed there: `backup-credentials`,
-`install` twice in a row, `backup-vault` by its service (`BACKUP OK`), and `,backup-now`
-refuses the drill's cluster. `homelab-restore`
-passed the same day with the machine names from `jobs` (run log). Still to do: the photos'
-job, the other checks in the table below, and a full `,backup-now` on production. Before that,
-the scripts passed `test-backup-jobs` in Debian 13, Ubuntu 24.04 and Fedora containers.
-**Installed on `sirius` and `homelab` on 2026-12-29**: the daily check passed there, started by
-hand; the jobs' first run by their timers is the night of 2026-12-30.
+**Passed on `drill` on 2026-12-29/30, every check in the table but the last** (run log).
+Left: a full `,backup-now` on production. Before that, the scripts passed
+`test-backup-jobs` in Debian 13, Ubuntu 24.04 and Fedora containers. **Installed on `sirius`
+and `homelab` on 2026-12-29**; all four file jobs ran by their timers in the night of
+2026-12-30, each `BACKUP OK`.
 
 Do it on `drill`, after a restore, so there are real photos and
 a real vault to back up. **It must never write to production's repository**, so it
@@ -534,7 +531,7 @@ sudo bash ~/backup-try/install                 # the same again
 | Each job, by its timer's service | `sudo systemctl start backup-vault`, then `sudo systemctl start --no-block backup-photos` (hours for the whole library: it reads and writes the same disk); `journalctl -u backup-photos -u backup-vault -o cat --no-pager`: `BACKUP OK` twice, no file name |
 | Twice in a row | The second run is `BACKUP OK` too, and quick |
 | It comes back | `restic restore` of the photos to another folder on the 1 TB disk (one year of them if space is short), then `diff -rq` with the library: no difference |
-| A failure is loud | Rename `$B/restic-try` and start one job: three tries, then failed. Then put the name back. The alert itself can't leave a drill if the drill can't reach ntfy: look at `systemctl status backup-alert@backup-vault` |
+| A failure is loud | Rename `$B/restic-try` and start one job: three tries, then failed, after 6 minutes. Then put the name back. The alert starts but can't reach the phone from a drill (a certificate error on 2026-12-30): look at `systemctl status backup-alert@backup-vault` |
 | The wrong machine | With `drill` changed to another name in `jobs` and installed: refused without `--here`, `BACKUP OK` with it |
 | The wrong cluster | On `orion`, `KUBECONFIG=~/.kube/drill.yaml scripts/,backup-now --check` says `STOP: this kubeconfig is for ./clusters/drill`. **Never work around that**: the drill's Longhorn writes to production's store |
 | On production, from `orion` | `scripts/,backup-install --status` up to date on both; a full `scripts/,backup-now`: `ALL GOOD` |
@@ -1161,3 +1158,4 @@ of work steps 4 and 8).
 | 2026-12-26 | drill, by `homelab-restore`, all of the library, Gitea for the first time | A, stages 0–6 and 8 | One run without a stop; **one check failed** (1, platform), repaired by a fix in Git an hour later: then **PASS** | 96 min: stages 1 to 3 14, stage 4 6, stage 5 12 (Gitea's first 4 GB), stage 6 7, checks 57 | Everything came back: `coredb` 50 tables, last change 4 min old; Immich 589,980 rows in both; originals 52,996 of 52,996; vault 4,524 files; Gitea 6 repositories, all whole. The failure: the `HelmRelease` `immich` gave up after Helm's 5 minutes, while Immich waited for its database. Now `timeout: 30m` and `RetryOnFailure`; the drill's Immich then repaired itself. `homelab-restore` now also waits until Flux reports everything ready. Next: one run with no failure |
 | 2026-12-26 | drill, by `homelab-restore`, all of the library, Gitea included | A, stages 0–6 and 8 | **PASS, the first clean run**: one start, no stop, 0 failed, 0 not checked | 98 min unattended (21:34 to 23:12): stages 1 to 3 15, stage 4 6, stage 5 13, stage 6 8, checks 56. The library was already on the 1 TB disk: a real loss adds about 3 h to download it | `coredb` 50 tables, last change 3 min old; Immich 589,980 rows in both; originals 52,996 of 52,996; vault 4,524 files; Gitea 6 repositories, all whole. One download of Cilium's chart timed out and was retried by the script. Checked again the next morning: `homelab-verify` reported one expired login that CORE had deleted since; it no longer counts sessions as lost rows. Still never run: real mode |
 | 2026-12-29 | drill, by `homelab-restore`, all of the library, Gitea included | A, stages 0–6 and 8 | **PASS, with one false alarm** in check 2, and one stop | 110 min with the stop (19:41 to 21:31): stage 1 under 1, first connectivity test 11, stage 3 again 7, stage 4 5, stage 5 13, stage 6 8, checks 57. The library was already on the 1 TB disk | The first restore since the scripts read `jobs`. Originals 52,995 of 52,995; vault 4,538 files; Immich 590,187 rows in the dump, 591,081 restored; `coredb` 50 tables, last change 5 min old; Gitea 6 repositories, all whole. The stop: one GitHub Pages address did not answer, CoreDNS came 3 minutes late, `hubble-relay` restarted twice, and `check-log-errors` fails on any restart (79 of 80 passed); continued with `--skip-connectivity`. The false alarm: `corefinance.income_tags` 25 -> 24, a row deleted in production after the dump; production had the same 24. Fixed: small tables may lose 2 rows, and `hubble-relay` is renewed before the test (not run on a cluster yet). Still never run: real mode |
+| 2026-12-29/30 | the backup scripts on `drill` (2.7), with a repository of its own on the encrypted disk | none | **PASS** | Photos, first run 4 h 24 min (216 GB, read and written on one spinning disk); second, by its timer, 1.5 min. Vault 4 min 42 s, then 35 s | Photos: 171,254 files, none missing, 40 of 40 random ones intact, both runs. Vault: 4,539 files, 20 of 20. All of 2020 restored and compared: 6,385 files, no difference. Repository hidden: three tries, then `STOP` and a failed service; the alert started but could not reach ntfy from the drill. Vault given to another machine: its timer taken off, refused without `--here`, `BACKUP OK` with it. `,backup-now` refused the drill's cluster. Not tested here: the Feed's and the settings' jobs, which passed on production the same night |
