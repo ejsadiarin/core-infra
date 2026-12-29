@@ -4312,10 +4312,17 @@ route:
       receiver: blackhole
     - matchers: [severity = "info"]           # Grafana only, never the phone
       receiver: blackhole
+    - matchers: [severity = "critical"]       # high priority: pops up as a banner
+      receiver: ntfy-critical
 receivers:
   - name: ntfy
     webhook_configs:
       - url: http://ntfy.ntfy.svc.cluster.local/alerts?template=alertmanager
+        http_config:
+          authorization: {type: Bearer, credentials: <NTFY_TOKEN>}
+  - name: ntfy-critical                       # the same, with &priority=high
+    webhook_configs:
+      - url: http://ntfy.ntfy.svc.cluster.local/alerts?template=alertmanager&priority=high
         http_config:
           authorization: {type: Bearer, credentials: <NTFY_TOKEN>}
   - name: deadman
@@ -4331,7 +4338,10 @@ inhibit_rules:
 ```
 
 `?template=alertmanager` is one of ntfy's built-in templates, so the
-notification reads as text, not JSON.
+notification reads as text, not JSON. On Android, a warning makes a sound and waits in
+the notification list; a critical alert has high priority and pops up as a banner too.
+`release.yaml` sets the link in each alert (`external.alert.source`): the chart's own
+holds a `{`, where ntfy's app cuts it off.
 
 **Flux failures to ntfy.** A sync that fails, or a HelmRelease stuck on an
 upgrade, otherwise shows only in `flux get`. Flux's notification
