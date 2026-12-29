@@ -4370,6 +4370,17 @@ YAML
 kubectl -n monitoring delete vmrule test-alert   # up to 10 minutes later: "resolved"
 ```
 
+The first test, on 2026-12-29, arrived within a minute. **After a change to Alertmanager's
+settings**, `AlertmanagerFailedToSendAlerts` and `AlertmanagerClusterFailedToSendAlerts` can
+arrive once: the reload cuts off a ping on its way, and with one ping a minute, a single
+failure is a large share. They resolve by themselves in about half an hour. If they stay,
+see whether this number still rises:
+
+```sh
+kubectl get --raw /api/v1/namespaces/monitoring/services/vmalertmanager-vmks-victoria-metrics-k8s-stack:9093/proxy/metrics \
+  | grep '^alertmanager_notifications_failed_total{integration="webhook"' | grep -v ' 0$'
+```
+
 Then the dead-man check. Healthchecks.io should show a ping every
 minute or two.
 Scale Alertmanager to zero and wait for the email:
