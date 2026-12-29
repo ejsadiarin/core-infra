@@ -337,6 +337,11 @@ knows the cluster by what Flux runs on it, so it refuses the drill's:
 | Host files | The restic jobs of 2.5, each on its machine, over SSH |
 | etcd | Only its age: k3s snapshots it every 6 hours |
 
+It stops nothing: the apps stay in use while it runs (16 minutes on 2026-12-30). It
+doesn't make new logical dumps: it takes along the newest ones that CORE and Immich made
+at 02:00. For a fresh one of CORE's, use its Backups page first. Let photo uploads finish
+before you start, and run migrations after it, not during.
+
 Each run counts towards what Longhorn keeps (14 volume and 7 system backups),
 so every extra run shortens that history by a night. It is not a restore
 script: that is section 7's `homelab-restore`, written after the first full
@@ -913,7 +918,8 @@ Run the whole pass bar (section 3).
    scripts/restore/homelab-restore --mode drill --teardown      # on the laptop; asks first
    ```
 
-   It works in an order that matters
+   First close every terminal on the laptop whose folder is on the 1 TB disk: it can keep
+   the disk from locking. It works in an order that matters
    ([`remote/teardown.sh`](../scripts/restore/remote/teardown.sh)):
 
    1. Stop k3s, then detach **every** mount of the 1 TB disk, the pods' too.
