@@ -9,7 +9,7 @@ The homelab: a k3s cluster run by Flux from this repository, and the Docker Comp
 | `clusters/homelab` | Flux entry points. `clusters/drill` is the restore drill's copy |
 | `infrastructure/` | Platform: Cilium, CoreDNS, cert-manager, Longhorn, CloudNativePG, Gateways. `monitoring/` and `upgrades/` are Flux Kustomizations of their own, not in the drill. **Changing `version` in `upgrades/k3s.yaml` upgrades the nodes** |
 | `apps/` | What runs on the cluster. `apps/coregateway` is CORE |
-| `docs/` | The guides (start at `README.md`). `docs/templates/app` is the template for a new app, the rest of `docs/templates` holds manifests not applied yet; `docs/archive`, what is no longer used |
+| `docs/` | The guides (start at `README.md`). `docs/state.md`: what is open, and what not to update yet. `docs/templates/app` is the template for a new app, the rest of `docs/templates` holds manifests not applied yet; `docs/archive`, what is no longer used |
 | `scripts/` | `,core-status` (CORE at a glance), `,backup-now` (every backup, by hand), `backup-check/` (the nightly restic jobs, the daily check of every backup, the failure alert; its file `jobs` says which machine runs what), `,backup-install` (puts them on those machines), `restore/` (`homelab-restore`, the whole restore in one command; `homelab-verify`, its checks, read-only on production), `check-docs` (every link in the docs: run it after editing them) |
 | Top-level folders (`immich/`, `gitea/`, `ntfy/`, …) | Compose services (Immich, ntfy, Gitea, Glance and BentoPDF run on the cluster now: never start their old containers). The live copy is `~/services` on `homelab`: don't pull, clean or edit it without asking |
 
@@ -25,6 +25,7 @@ Checkouts: `orion` (admin access, the secrets key) and `homelab` (`~/personal/co
 - **Never delete** a `Cluster`, a PVC, or a Longhorn `Backup`, `BackupVolume` or `SystemBackup` without the owner's yes. Never delete the `cilium` or `coredns` folders: Flux would uninstall them.
 - **Secrets** are `*.sops.yaml` files, encrypted before they touch the disk. Never print one, never ask for one in the chat, never bypass the pre-commit guard with `--no-verify`.
 - **Versions:** patch releases after reading their notes; minor or major ones only after a compatibility check. Never k3s 1.37 while Cilium is 1.20.
+- **Updates are this repository's job.** When the owner says "continue" or asks what is next, run `gh pr list --author app/renovate`, once per session. None: say nothing. Some: read `docs/state.md` and, unless they are put off, offer: one by one, all in one go, or ignore for now. Never merge one without a yes.
 - **Production CORE runs only here.** Never run `make stack-up` or `docker compose up` for coregateway on `homelab`: it would start a second CORE on the old database.
 - **Docs ship with the change**, in the same push. Updating, committing and pushing documentation needs no permission (owner, 2026-12-27), here and in coregateway: only `*.md` files, only what was checked. Manifests, scripts and the vault rules below keep their own rules.
 

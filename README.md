@@ -28,6 +28,7 @@ should be public; none is today ([how to publish one](docs/homelab-k3s.md#148-pu
 | Build the cluster, understand it, or continue the migration | [`docs/homelab-k3s.md`](docs/homelab-k3s.md) |
 | Back up, restore, or run a drill | [`docs/homelab-backup-restore.md`](docs/homelab-backup-restore.md) |
 | Move Immich to the cluster | [`docs/immich-migration.md`](docs/immich-migration.md) |
+| See what is open, and what not to update yet | [`docs/state.md`](docs/state.md) |
 | Back up and restore Immich, once it is there | [`docs/immich-k3s-backup-restore.md`](docs/immich-k3s-backup-restore.md) |
 | Restore Immich on Compose | [`docs/immich-restore-drill.md`](docs/immich-restore-drill.md) |
 | Restore every Compose service on another machine | [`RESTORE.md`](RESTORE.md) |
