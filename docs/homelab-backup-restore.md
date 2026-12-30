@@ -260,7 +260,7 @@ stopped timer, `sirius` being off or a revoked ntfy token looks the same as good
 news. When everything is fresh **and** ntfy still takes the token, it pings
 `HEARTBEAT_URL`. The service there emails when no ping came for a day, so it also
 emails when a backup is stale. Without a `HEARTBEAT_URL` the log says so and
-nothing listens. **Set since 2026-12-29**; the email itself (step 6) is not proven yet.
+nothing listens. **Set since 2026-12-29; the email (step 6) proven on 2026-12-30.**
 The cluster's own alerts have a second, separate check: build guide,
 [section 17.3](./homelab-k3s.md#173-alerts-to-ntfy-and-a-dead-man-check), with what to do when an email comes.
 
@@ -277,8 +277,11 @@ The cluster's own alerts have a second, separate check: build guide,
 5. `ssh -t sirius 'sudo systemctl start backup-check'`, and see the ping arrive on the
    site: the check turns green. No `HEARTBEAT_URL` or `FAIL` line in
    `journalctl -u backup-check -n 20` means the ping was accepted.
-6. Prove the email, on `sirius`: `sudo systemctl disable --now backup-check.timer`, wait for
-   the email (about a day), then `sudo systemctl enable --now backup-check.timer`.
+6. Prove the email, on the site; the timer stays on. Set the schedule to period **1 minute**,
+   grace **1 minute**: the last ping is then too old, and the check goes down. Wait for the
+   email that says **down**; the one that says "up" proves nothing. On 2026-12-30 it came some minutes
+   after the site showed the check as down, so give it time. Then set **1 day** and **2 hours** again, and
+   repeat step 5: the check must be green.
 
 **Install.** Make the token once, on the laptop, then give it to the machine
 that runs the check, which asks for it and tries it. The ntfy CLI writes to
