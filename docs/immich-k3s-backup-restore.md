@@ -153,8 +153,10 @@ Immich accepts only some versions of them. Checked on 2026-12-30:
   problem we have.
 - **One part at a time**, each with the backup and the dump above, then section 8.
 - **A big jump goes on `drill` first:** a new major of Immich or Postgres, any new VectorChord.
-- **An unsupported VectorChord or Postgres:** Immich refuses to start, before it changes
-  anything. Its log names the version and the range. Revert the commit.
+- **An unsupported VectorChord:** Immich refuses to start, before it changes anything. Its
+  log names the version and the range. Revert the commit.
+- **A Postgres that is too new:** Immich does not stop it. It refuses only versions below 14;
+  the upper limit is in its docs alone. So check the docs, not only the source.
 - **A newer, supported VectorChord:** Immich updates the extension in the database when it
   starts. From then on it refuses the older one, so a revert is not enough: revert, and
   restore the database to the time noted above (6.2).
@@ -164,7 +166,7 @@ Immich accepts only some versions of them. Checked on 2026-12-30:
 for Postgres 19, and only Postgres 19 for Immich. Renovate does not show what they block.
 
 **Before each new Immich version, and to lift the block:** read its release notes and the range
-in its [Postgres guide](https://docs.immich.app/administration/postgres-standalone), or in its
+in its [Postgres guide](https://docs.immich.app/administration/postgres-standalone), and in its
 source (put the new version in `ref`):
 
 ```sh
