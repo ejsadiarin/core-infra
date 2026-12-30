@@ -494,7 +494,7 @@ the deletion: they take space, and no note shows them.
 `,backup-now` on production: `ALL GOOD` in 16 minutes. Before that, the scripts passed
 `test-backup-jobs` in Debian 13, Ubuntu 24.04 and Fedora containers. **Installed on `sirius`
 and `homelab` on 2026-12-29**; all four file jobs ran by their timers in the night of
-2026-12-30, each `BACKUP OK`.
+2026-12-30, each `BACKUP OK`, and the 06:00 check that followed found `all backups fresh`.
 
 Do it on `drill`, after a restore, so there are real photos and
 a real vault to back up. **It must never write to production's repository**, so it
