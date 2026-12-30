@@ -41,7 +41,7 @@ of it: it grows the cluster once a third machine, `zolt`, exists.
 | 6 | `coredb` into CloudNativePG, then the coregateway stack (vault worker and journal on `sirius`), then ntfy | **CORE moved 2026-12-23**: 15.8 and 15.1–15.6 are done. So are 15.7 (2026-12-24) and 3.2 step 4 (2026-12-25). ntfy (16.1) followed on 2026-12-25: **step 6 is done** | Moves those services and their database: a short CORE outage at the database move; `homelab`'s vault becomes a receive-only copy |
 | 7 | Immich, library copied to `sirius` | **Moved 2026-12-25**, straight to v4.0.1 ([`immich-migration.md`](./immich-migration.md), "What was done"). Left: the Compose copy's removal after two weeks | An hour of Immich downtime |
 | 8 | Glance, BentoPDF, then Gitea | Sections 16.2–16.4. **Done 2026-12-28**: Gitea moved on 2026-12-26, Glance and BentoPDF on 2026-12-28 | Each is down for minutes; their `*.local` names stop |
-| 9 | The first full restore drill, then operate | **The drill passed 2026-12-26**, by hand and then by `homelab-restore` ([`homelab-backup-restore.md`](./homelab-backup-restore.md), its run log). Section 17 (monitoring) runs since 2026-12-29; its alerts and the backup check's heartbeat are connected since the same day (17.3), and all of 17.4's alert tests passed that day; the `homelab-backups` email arrived on 2026-12-30 (backup guide 2.3, step 6). The rewritten backup scripts passed on `drill` and on production on 2026-12-30 (2.7 there). Section 19 (upgrades): the k3s part runs since the same day; left: installing the Renovate app | No: the drill runs on a separate machine |
+| 9 | The first full restore drill, then operate | **The drill passed 2026-12-26**, by hand and then by `homelab-restore` ([`homelab-backup-restore.md`](./homelab-backup-restore.md), its run log). Section 17 (monitoring) runs since 2026-12-29; its alerts and the backup check's heartbeat are connected since the same day (17.3), and all of 17.4's alert tests passed that day; the `homelab-backups` email arrived on 2026-12-30 (backup guide 2.3, step 6). The rewritten backup scripts passed on `drill` and on production on 2026-12-30 (2.7 there). Section 19 (upgrades): the k3s part runs since the same day; the Renovate app since 2026-12-30 | No: the drill runs on a separate machine |
 | 10 | Empty `homelab`'s Compose | Section 16.5 | Traefik and every `*.local` name stop; the old copies of the moved data on `homelab` are deleted |
 
 Step 10 ends the migration: every service runs on the two nodes, and
@@ -4626,6 +4626,9 @@ automerge, and a weekly batch takes minutes to review by hand.
 | Helm charts | `chart.spec.version` in each HelmRelease | Renovate's `flux` manager |
 | Flux itself | `clusters/homelab/flux-system/gotk-components.yaml` | `flux` manager (its default file) |
 | Images in plain manifests (cloudflared, ntfy) | `image:` under `apps/` and `infrastructure/` | `kubernetes` manager |
+| Postgres images and VectorChord | `imageName:` and `reference:` in the `Cluster` manifests under `apps/` | A regex in `renovate.json` |
+| Immich itself | `image: {tag: …}` in `apps/immich/release.yaml` | A regex in `renovate.json`, from its GitHub releases |
+| The old Compose files | Top-level folders | Not tracked, on purpose |
 | k3s | `version:` in both upgrade Plans (below) | `# renovate:` comment |
 | local-path-provisioner, system-upgrade-controller | Release URLs in their `kustomization.yaml` | `# renovate:` comment |
 | Gateway API CRDs | Applied by hand (5.1) | Not tracked: they follow Cilium, see below |
@@ -4642,8 +4645,9 @@ version: v1.36.8+k3s1
 
 ### Renovate
 
-Install the hosted Renovate GitHub app on `core-infra` only (no token to keep):
-<https://github.com/apps/renovate>. `renovate.json` is at the repo root since
+Installed since 2026-12-30: the hosted Renovate GitHub app, on `core-infra` only (no token to keep),
+<https://github.com/apps/renovate>, as **Renovate Only** and **Scan and Alert** (**Scan Only** opens nothing in GitHub).
+Its list is the issue "Dependency Dashboard". `renovate.json` is at the repo root since
 2026-12-29, checked with Renovate's own validator:
 
 ```json
@@ -4653,6 +4657,7 @@ Install the hosted Renovate GitHub app on `core-infra` only (no token to keep):
   "timezone": "Asia/Manila",
   "schedule": ["before 9am on saturday"],
   "minimumReleaseAge": "3 days",
+  "docker-compose": {"enabled": false},
   "flux": {"managerFilePatterns": ["/^(clusters|infrastructure|apps)/.+\\.ya?ml$/"]},
   "kubernetes": {"managerFilePatterns": ["/^(infrastructure|apps)/.+\\.ya?ml$/"]},
   "customManagers": [
@@ -4663,6 +4668,21 @@ Install the hosted Renovate GitHub app on `core-infra` only (no token to keep):
       "matchStrings": [
         "# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)\\n[^\\n]*?(?<currentValue>v\\d+\\.\\d+\\.\\d+(?:\\+k3s\\d+)?)"
       ]
+    },
+    {
+      "customType": "regex",
+      "description": "CloudNativePG: the Postgres image and its extensions",
+      "managerFilePatterns": ["/^apps/.+\\.ya?ml$/"],
+      "matchStrings": ["(?:imageName|reference): (?<depName>ghcr\\.io/[^:\\s]+):(?<currentValue>\\S+)"],
+      "datasourceTemplate": "docker"
+    },
+    {
+      "customType": "regex",
+      "description": "Immich's own version, in the chart's values",
+      "managerFilePatterns": ["/^apps/immich/release\\.yaml$/"],
+      "matchStrings": ["image: \\{tag: (?<currentValue>v[^}\\s]+)\\}"],
+      "depNameTemplate": "immich-app/immich",
+      "datasourceTemplate": "github-releases"
     }
   ],
   "packageRules": [
@@ -4687,7 +4707,11 @@ Install the hosted Renovate GitHub app on `core-infra` only (no token to keep):
       "prBodyNotes": ["Read this version's upgrade notes before merging. One minor at a time."]
     },
     {
-      "matchPackageNames": ["immich"],
+      "matchPackageNames": ["gitea/gitea", "immich-app/immich", "ghcr.io/immich-app/**", "ghcr.io/pgsty/cnpg/vchord"],
+      "dependencyDashboardApproval": true
+    },
+    {
+      "matchPackageNames": ["immich-app/immich", "ghcr.io/immich-app/**", "ghcr.io/pgsty/cnpg/vchord"],
       "prBodyNotes": ["Before merging: immich-k3s-backup-restore.md section 4."]
     }
   ]
@@ -4699,7 +4723,8 @@ What each part does:
 - **Saturday, 3 days old.** Pull requests arrive in one weekly batch, and only
   for releases that have been out three days, so a broken release is usually
   pulled or patched before you see it.
-- **Majors** wait until you tick them in the Dependency Dashboard issue.
+- **Majors** wait until you tick them in the Dependency Dashboard issue. So does every
+  update of Gitea, Immich, its chart and VectorChord.
 - **`separateMultipleMinor`** on Cilium, Longhorn and k3s: when one falls two
   minors behind, you get one pull request per minor instead of a single jump.
   All three only support upgrading one minor at a time.

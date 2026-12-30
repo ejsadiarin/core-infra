@@ -4,6 +4,7 @@
   "timezone": "Asia/Manila",
   "schedule": ["before 9am on saturday"],
   "minimumReleaseAge": "3 days",
+  "docker-compose": {"enabled": false},
   "flux": {"managerFilePatterns": ["/^(clusters|infrastructure|apps)/.+\\.ya?ml$/"]},
   "kubernetes": {"managerFilePatterns": ["/^(infrastructure|apps)/.+\\.ya?ml$/"]},
   "customManagers": [
@@ -14,6 +15,21 @@
       "matchStrings": [
         "# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)\\n[^\\n]*?(?<currentValue>v\\d+\\.\\d+\\.\\d+(?:\\+k3s\\d+)?)"
       ]
+    },
+    {
+      "customType": "regex",
+      "description": "CloudNativePG: the Postgres image and its extensions",
+      "managerFilePatterns": ["/^apps/.+\\.ya?ml$/"],
+      "matchStrings": ["(?:imageName|reference): (?<depName>ghcr\\.io/[^:\\s]+):(?<currentValue>\\S+)"],
+      "datasourceTemplate": "docker"
+    },
+    {
+      "customType": "regex",
+      "description": "Immich's own version, in the chart's values",
+      "managerFilePatterns": ["/^apps/immich/release\\.yaml$/"],
+      "matchStrings": ["image: \\{tag: (?<currentValue>v[^}\\s]+)\\}"],
+      "depNameTemplate": "immich-app/immich",
+      "datasourceTemplate": "github-releases"
     }
   ],
   "packageRules": [
@@ -38,7 +54,11 @@
       "prBodyNotes": ["Read this version's upgrade notes before merging. One minor at a time."]
     },
     {
-      "matchPackageNames": ["immich"],
+      "matchPackageNames": ["gitea/gitea", "immich-app/immich", "ghcr.io/immich-app/**", "ghcr.io/pgsty/cnpg/vchord"],
+      "dependencyDashboardApproval": true
+    },
+    {
+      "matchPackageNames": ["immich-app/immich", "ghcr.io/immich-app/**", "ghcr.io/pgsty/cnpg/vchord"],
       "prBodyNotes": ["Before merging: immich-k3s-backup-restore.md section 4."]
     }
   ]
