@@ -4212,6 +4212,7 @@ with `releaseName: vmks` so the names below are predictable.
 | Not in `clusters/drill` | A drill would scrape production and ping its dead-man check |
 | The control plane is found by the server's label (`VMNodeScrape`) | No node address in a public repository, and a new server needs no change. The chart's own three scrapes are off: without a Service they match every pod |
 | CORE's logs are not collected, except the pods listed in `excludeFilter` | They can hold the names of journal files (`AGENTS.md`). A new pod stays out until it is listed. Read the others with `kubectl logs` |
+| Each control-plane scrape keeps only its own metrics (`metricRelabelConfigs`, since 2026-12-30) | k3s is one process, so the API server's, scheduler's, controller-manager's and kubelet's ports on a server all return the same metrics: about 275,000 of 427,000 series were copies. Large API server histograms that no rule or dashboard reads are dropped too. **A new rule or dashboard without data: check these lists first** |
 
 Grafana: <https://grafana.lab.ejsadiarin.com>, user `admin`. The password, on `orion`:
 

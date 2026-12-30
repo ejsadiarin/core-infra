@@ -72,6 +72,35 @@ spec:
       deploymentStrategy: {type: Recreate}
       admin: {existingSecret: grafana-admin}
     kubeProxy: {enabled: false}                                # Cilium replaced it
+    # k3s is one process: the API server's, scheduler's, controller-manager's and
+    # kubelet's ports on a server all return the same metrics. Each scrape keeps its
+    # own part, or everything is stored four times. A new rule or dashboard that
+    # finds no data: look here first.
+    kubeApiServer:
+      vmScrape:
+        spec:
+          endpoints:                                           # a list: replaces the chart's, so all of it is here
+            - bearerTokenFile: /var/run/secrets/kubernetes.io/serviceaccount/token
+              port: https
+              scheme: https
+              tlsConfig: {caFile: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt, serverName: kubernetes}
+              metricRelabelConfigs:
+                - action: drop                                 # the other three's
+                  sourceLabels: [__name__]
+                  regex: (scheduler|kubelet|storage_operation|volume_manager)_.*
+                - action: drop                                 # large, and no rule or dashboard reads them
+                  sourceLabels: [__name__]
+                  regex: (etcd_request|apiserver_request_body_size|apiserver_watch_list|apiserver_watch_cache_read_wait|apiserver_watch_events_sizes|apiserver_response_sizes|workqueue_work)_?.*_bucket
+    kubelet:
+      vmScrapes:
+        kubelet:
+          spec:
+            metricRelabelConfigs:                              # a list too: the first two are the chart's
+              - {action: labeldrop, regex: (uid)}
+              - {action: labeldrop, regex: (id|name)}
+              - action: keep
+                sourceLabels: [__name__]
+                regex: (kubelet|storage_operation|volume_manager|process)_.*|go_goroutines|kubernetes_build_info|rest_client_requests_total
     # k3s runs these inside its own process, not as pods. The scrapes under
     # extraObjects find the servers by label, so no address is written here.
     # The chart's own ones go off (without a Service they would match every pod),
@@ -103,6 +132,10 @@ spec:
           bearerTokenFile: /var/run/secrets/kubernetes.io/serviceaccount/token
           tlsConfig: {insecureSkipVerify: true}                # self-signed
           relabelConfigs: [{targetLabel: job, replacement: kube-controller-manager}]
+          metricRelabelConfigs:
+            - action: keep
+              sourceLabels: [__name__]
+              regex: workqueue_(adds_total|depth|queue_duration_seconds_.*)|process_.*|go_goroutines|kubernetes_build_info|rest_client_request(s_total|_duration_seconds_.*)
       - apiVersion: operator.victoriametrics.com/v1beta1
         kind: VMNodeScrape
         metadata: {name: kube-scheduler}
@@ -110,6 +143,10 @@ spec:
           <<: *server
           port: "10259"
           relabelConfigs: [{targetLabel: job, replacement: kube-scheduler}]
+          metricRelabelConfigs:
+            - action: keep
+              sourceLabels: [__name__]
+              regex: (scheduler|process)_.*|go_goroutines|kubernetes_build_info|rest_client_request(s_total|_duration_seconds_.*)
       - apiVersion: operator.victoriametrics.com/v1beta1
         kind: VMNodeScrape
         metadata: {name: kube-etcd}
