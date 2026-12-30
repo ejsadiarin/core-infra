@@ -5,18 +5,19 @@ work is in the guides, not here.
 
 ## Renovate's pull requests
 
-- **Put off until:** nothing put off. (When the owner says "ignore for now", write the date to
-  ask again here, the next Saturday unless they say otherwise.)
+- **Put off until:** not put off
+- When the owner says "later", replace "not put off" with the date to mention them again: the next
+  Saturday, unless they name another. Until then, no agent mentions them.
 - The app runs since 2026-12-30. Its pull requests come on Saturdays before 09:00, the first
   ones on **2027-01-02**.
 
-**When some are open**, tell the owner how many and their titles, and offer:
+**When some are open**, one line with the number, once per session (`AGENTS.md`). The choices:
 
 1. **One by one:** read the notes, say what changes and the risk, merge with a yes, check, next.
 2. **All in one go:** read all the notes first, give one table, and merge what the owner
    approves in it. Still one merge at a time, each checked before the next. k3s, Cilium,
    Longhorn, CloudNativePG and Immich are never part of it: they go one by one.
-3. **Ignore for now:** write the date above.
+3. **Later:** write the date above, push it, and drop the subject.
 
 Read a pull request's notes only after the owner chose 1 or 2. How to merge and check: build guide,
 [section 19](./homelab-k3s.md#19-upgrades). Immich: [its section 4](./immich-k3s-backup-restore.md#4-before-a-risky-change).
