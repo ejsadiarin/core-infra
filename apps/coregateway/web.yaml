@@ -20,7 +20,7 @@ spec:
           matchLabelKeys: [pod-template-hash]
       containers:
         - name: web
-          image: ghcr.io/ejsadiarin/coregateway-web:sha-d7060a7
+          image: ghcr.io/ejsadiarin/coregateway-web:sha-101ba5b
           ports: [{containerPort: 80}]
           readinessProbe:
             httpGet: {path: /, port: 80}
