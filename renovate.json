@@ -60,6 +60,17 @@
     {
       "matchPackageNames": ["immich-app/immich", "ghcr.io/immich-app/**", "ghcr.io/pgsty/cnpg/vchord"],
       "prBodyNotes": ["Before merging: immich-k3s-backup-restore.md section 4."]
+    },
+    {
+      "description": "Only what Immich supports: immich-k3s-backup-restore.md section 4.1",
+      "matchPackageNames": ["ghcr.io/pgsty/cnpg/vchord"],
+      "allowedVersions": "/^1\\.\\d+\\.\\d+-19$/"
+    },
+    {
+      "description": "Immich's database stays on Postgres 19, VectorChord's build: section 4.1",
+      "matchFileNames": ["apps/immich/database.yaml"],
+      "matchPackageNames": ["ghcr.io/cloudnative-pg/postgresql"],
+      "allowedVersions": "/^19\\./"
     }
   ]
 }

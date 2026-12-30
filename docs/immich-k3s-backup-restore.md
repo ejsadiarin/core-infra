@@ -137,6 +137,45 @@ can load.
 
 Make the change only after both exist.
 
+### 4.1 Which versions go together
+
+The chart does not bring the database: VectorChord and Postgres are set on their own, but
+Immich accepts only some versions of them. Checked on 2026-12-30:
+
+| Part | We run | Immich v4.0.1 accepts | Set in |
+|---|---|---|---|
+| Chart | 0.14.0 | | `apps/immich/release.yaml`, `ref` |
+| Immich | v4.0.1, over the chart's v4.0.0 | | `apps/immich/release.yaml`, `image: {tag: …}` |
+| Postgres | 19.0 | 14 to 19 | `apps/immich/database.yaml`, `imageName` |
+| VectorChord | 1.5.0, built for Postgres 19 | 0.4 up to, not including, 2 | `apps/immich/database.yaml`, `reference` |
+
+- **Immich leads.** Leave VectorChord alone unless Immich needs a newer one, or it fixes a
+  problem we have.
+- **One part at a time**, each with the backup and the dump above, then section 8.
+- **A big jump goes on `drill` first:** a new major of Immich or Postgres, any new VectorChord.
+- **An unsupported VectorChord or Postgres:** Immich refuses to start, before it changes
+  anything. Its log names the version and the range. Revert the commit.
+- **A newer, supported VectorChord:** Immich updates the extension in the database when it
+  starts. From then on it refuses the older one, so a revert is not enough: revert, and
+  restore the database to the time noted above (6.2).
+- The photos are files outside the database. None of this touches them.
+
+**The block.** Two `allowedVersions` rules in `renovate.json` allow only VectorChord 1.x built
+for Postgres 19, and only Postgres 19 for Immich. Renovate does not show what they block.
+
+**Before each new Immich version, and to lift the block:** read its release notes and the range
+in its [Postgres guide](https://docs.immich.app/administration/postgres-standalone), or in its
+source (put the new version in `ref`):
+
+```sh
+gh api 'repos/immich-app/immich/contents/server/src/constants.ts?ref=v4.0.1' \
+  -H 'Accept: application/vnd.github.raw' | grep VERSION_RANGE
+```
+
+If the range changed, change the two rules, their copy in the build guide (section 19) and the
+table above. Postgres and VectorChord's `-19` move together: a new Postgres major needs a
+VectorChord built for it.
+
 ---
 
 ## 5. Which restore do I need

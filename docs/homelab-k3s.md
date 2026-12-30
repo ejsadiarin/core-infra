@@ -4713,6 +4713,17 @@ Its list is the issue "Dependency Dashboard". `renovate.json` is at the repo roo
     {
       "matchPackageNames": ["immich-app/immich", "ghcr.io/immich-app/**", "ghcr.io/pgsty/cnpg/vchord"],
       "prBodyNotes": ["Before merging: immich-k3s-backup-restore.md section 4."]
+    },
+    {
+      "description": "Only what Immich supports: immich-k3s-backup-restore.md section 4.1",
+      "matchPackageNames": ["ghcr.io/pgsty/cnpg/vchord"],
+      "allowedVersions": "/^1\\.\\d+\\.\\d+-19$/"
+    },
+    {
+      "description": "Immich's database stays on Postgres 19, VectorChord's build: section 4.1",
+      "matchFileNames": ["apps/immich/database.yaml"],
+      "matchPackageNames": ["ghcr.io/cloudnative-pg/postgresql"],
+      "allowedVersions": "/^19\\./"
     }
   ]
 }
@@ -4725,6 +4736,8 @@ What each part does:
   pulled or patched before you see it.
 - **Majors** wait until you tick them in the Dependency Dashboard issue. So does every
   update of Gitea, Immich, its chart and VectorChord.
+- **`allowedVersions`** hides VectorChord and Postgres versions that Immich does not
+  support. When to change it: [Immich guide, section 4.1](./immich-k3s-backup-restore.md#41-which-versions-go-together).
 - **`separateMultipleMinor`** on Cilium, Longhorn and k3s: when one falls two
   minors behind, you get one pull request per minor instead of a single jump.
   All three only support upgrading one minor at a time.
