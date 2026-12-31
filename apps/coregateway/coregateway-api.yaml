@@ -33,7 +33,7 @@ spec:
           matchLabelKeys: [pod-template-hash]
       containers:
         - name: coregateway-api
-          image: ghcr.io/ejsadiarin/coregateway-api:sha-6cc3fc6
+          image: ghcr.io/ejsadiarin/coregateway-api:sha-b45d264
           ports: [{containerPort: 8080}]
           envFrom:
             - secretRef: {name: coregateway-api}
