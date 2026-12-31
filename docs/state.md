@@ -51,10 +51,22 @@ In this order, each with the owner's yes:
 2. Alerts: SSD temperature on every node, and a phone alert for "cluster down" that does not need the cluster.
 3. A second copy of the photos at home, on a new external drive. `drill`'s 1 TB hard disk is not fit
    for it (2,776 reallocated sectors, 156 unrecoverable reads).
-4. `drill` becomes `zolt` (build guide, 20.1), on a new SSD. First: a network cable, and Cilium's `devices`,
-   because its wired port is `enp1s0`, the name that list leaves out.
-5. After some stable weeks: the vault, the journal and Immich from `sirius` to `zolt`, one at a time. Needs a plan.
-6. A new machine for restore drills.
+4. `drill` becomes `zolt` (build guide, 20.1), on a new SSD. First: clean its cooling (94 °C after 40 seconds of
+   full load), test its memory overnight, and a USB gigabit adapter, because its own port is 100 Mbit/s. That port
+   is also `enp1s0`, the name Cilium's `devices` leaves out: check the adapter's name against that list.
+5. After some stable weeks, **the vault and the journal on shared storage** (the owner's choice, 2026-12-31), so
+   CORE reaches them from any node:
+   - One Longhorn volume (RWX) with a copy on each node, and a Syncthing pod that joins as one more device.
+     `sirius`'s own folder, its Syncthing and `backup-vault` stay as they are.
+   - `coreban-journal` and `coreban-vault-worker` mount that volume, without the pin to `sirius`. The journal is
+     still read in place, never in the database (coreban ADR-0011).
+   - Leave the volume out of Longhorn's nightly backup to B2: nobody checked that it is encrypted, and restic covers the files.
+   - Syncthing may miss edits made through the shared volume: give the pod a short rescan interval.
+   - Test before relying on it: stop a node, and time how long the journal is away.
+   - The owner sets up Syncthing and copies the files (`AGENTS.md`, the vault's rules). Until then the way
+     back is by hand, on `homelab`'s copy, which is receive-only.
+6. **Immich** from `sirius` to `zolt`: a plan of its own.
+7. A new machine for restore drills.
 
 ## Next
 
