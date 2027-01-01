@@ -4242,12 +4242,12 @@ metrics port, for example CloudNativePG's 9187.
 | ntfy | `flux` | Flux | A push that did not apply, or a chart that failed. The last good version keeps running |
 | ntfy | `homelab-backups` | `backup-check`, and a backup job that failed on `sirius` | A backup is stale or failed ([`homelab-backup-restore.md`](./homelab-backup-restore.md) section 2.3) |
 | ntfy | `backups` | A backup job that failed on a machine without the check's token (`homelab`) | The same |
-| Email | `homelab-alerts` is down | Healthchecks.io | No ping for 6 minutes: Alertmanager, the cluster, `sirius`, the power or the internet is down |
-| Email | `homelab-backups` is down | Healthchecks.io | No ping for 26 hours: a backup is stale, the check did not run, or ntfy refused its token |
+| Email, Telegram | `homelab-alerts` is down | Healthchecks.io | No ping for 6 minutes: Alertmanager, the cluster, `sirius`, the power or the internet is down |
+| Email, Telegram | `homelab-backups` is down | Healthchecks.io | No ping for 26 hours: a backup is stale, the check did not run, or ntfy refused its token |
 
-The two emails exist because ntfy runs in the cluster: when the cluster is down, no ntfy
+These two exist because ntfy runs in the cluster: when the cluster is down, no ntfy
 message can say so, and that looks just like a quiet night. So these two checks must
-notify by email, never through ntfy.
+notify by email and Telegram (added 2027-01-01), never through our ntfy.
 
 **When an email comes:** `ssh sirius` first. If it doesn't answer: power, network,
 Tailscale. If it does, for `homelab-alerts`: `kubectl -n monitoring get pods`; for
@@ -4259,7 +4259,8 @@ ping, within a minute or two, un-pauses it.
 **Set up**, or again after losing the account or a token:
 
 1. An account at <https://healthchecks.io> (free), with an email address you read. The
-   login goes in the password manager. **Integrations** lists that address.
+   login goes in the password manager. **Integrations** lists that address;
+   add Telegram there too, turn it on for both checks, and send its test message.
 2. **Two checks**, each with its own ping URL. Don't mix them up; finish one before
    making the other:
 
