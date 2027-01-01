@@ -57,7 +57,7 @@ In this order, each with the owner's yes:
    (critical): that order makes no sense, so go by the lower one.
    Next: the owner adds a rechargeable fan once it is charged, then read the same hours again.
 2. Alerts: done 2027-01-01. SSD temperature on every node, and Telegram for "cluster down" (build guide, 17.3).
-3. A second copy of the photos at home, on a new external drive. `drill`'s 1 TB hard disk is not fit
+3. **Put off, no date** (owner, 2027-01-02: not buying a drive now). A second copy of the photos at home, on a new external drive. `drill`'s 1 TB hard disk is not fit
    for it (2,776 reallocated sectors, 156 unrecoverable reads).
 4. `drill` becomes `zolt` (build guide, 20.1), on a new SSD. First: clean its cooling (94 °C after 40 seconds of
    full load), test its memory overnight, and a USB gigabit adapter, because its own port is 100 Mbit/s. That port
