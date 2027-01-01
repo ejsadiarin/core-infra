@@ -120,7 +120,7 @@ written in `apps/coregateway/`. Change the tag and push first.
 
 | Where | Name | Means |
 |---|---|---|
-| ntfy | `alerts` | The cluster has a problem, or it is resolved |
+| ntfy | `alerts` | The cluster has a problem, a node's SSD is hot, or it is resolved |
 | ntfy | `flux` | A push did not apply. The last good version keeps running |
 | ntfy | `homelab-backups`, `backups` | A backup failed or is too old |
 | Email from Healthchecks.io | `homelab-alerts` | The cluster went quiet: it, `sirius`, the power or the internet is down |

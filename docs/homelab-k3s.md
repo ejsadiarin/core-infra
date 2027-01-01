@@ -4238,7 +4238,7 @@ metrics port, for example CloudNativePG's 9187.
 
 | Where | Name | Who sends | What it means |
 |---|---|---|---|
-| ntfy | `alerts` | Alertmanager | A warning or a critical alert from the cluster, and later its "resolved". Level `info` stays in Grafana |
+| ntfy | `alerts` | Alertmanager | A warning or a critical alert from the cluster, and later its "resolved". Level `info` stays in Grafana. `SSDHot` (above 80 °C for 10 minutes) and `SSDTooHot` (above 90 °C for 5 minutes, high priority) are ours: [`ssd-alerts.yaml`](../infrastructure/monitoring/ssd-alerts.yaml), for the NVMe drive of every node |
 | ntfy | `flux` | Flux | A push that did not apply, or a chart that failed. The last good version keeps running |
 | ntfy | `homelab-backups` | `backup-check`, and a backup job that failed on `sirius` | A backup is stale or failed ([`homelab-backup-restore.md`](./homelab-backup-restore.md) section 2.3) |
 | ntfy | `backups` | A backup job that failed on a machine without the check's token (`homelab`) | The same |

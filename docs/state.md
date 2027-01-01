@@ -50,7 +50,9 @@ In this order, each with the owner's yes:
 
 1. A heatsink on `sirius`'s SSD (arrived 2027-01-01). It sits under the 2.5-inch drive cage; leave the cage out.
    Goal: the hot sensor below 80 °C, the 03:00 backup included.
-2. Alerts: SSD temperature on every node, and a phone alert for "cluster down" that does not need the cluster.
+2. Alerts. SSD temperature on every node: done 2027-01-01 (`infrastructure/monitoring/ssd-alerts.yaml`). Still open:
+   a phone alert for "cluster down". Healthchecks.io already sends an email; add a phone channel to its two checks
+   (build guide, 17.3).
 3. A second copy of the photos at home, on a new external drive. `drill`'s 1 TB hard disk is not fit
    for it (2,776 reallocated sectors, 156 unrecoverable reads).
 4. `drill` becomes `zolt` (build guide, 20.1), on a new SSD. First: clean its cooling (94 °C after 40 seconds of
