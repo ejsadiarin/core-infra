@@ -38,15 +38,17 @@ On 2026-12-31 at about 00:02 `sirius`'s only NVMe drive stopped answering and to
 down. A power-off brought it back, with no data lost that we found. **The cause is not proven.** Its health data is
 good (11 % used, no media errors), but one sensor averages 85 °C and peaked at 101 °C.
 
-- **After every boot of `sirius`**, until this is made permanent: `echo 1200 | sudo tee
-  /sys/class/nvme/nvme0/power/pm_qos_latency_tolerance_us` (blocks the drive's deepest sleep state).
+- **The sleep-state setting does not work at run time.** Writing `1200` to the drive's
+  `pm_qos_latency_tolerance_us` shows `1200`, but the drive refused it (kernel, 2026-12-31 04:48: `failed to set
+  APST feature`). If the drive drops out again with the heatsink on, the next thing to try, with the owner's yes, is
+  `nvme_core.default_ps_max_latency_us=0` on the kernel's command line. Not tested; then look for the same message.
 - **Don't run long reads on `sirius`** (`homelab-verify` reads every photo; `--no-photos` skips them) until it is cooled.
 - **Don't delete the old photo library on `homelab`** (build guide, 16.5): it is the only other copy at home.
 - **Don't reinstall `drill`** until `sirius` is cooled and stable: it is the spare machine.
 
 In this order, each with the owner's yes:
 
-1. A heatsink on `sirius`'s SSD (ordered 2026-12-31). It sits under the 2.5-inch drive cage; leave the cage out.
+1. A heatsink on `sirius`'s SSD (arrived 2027-01-01). It sits under the 2.5-inch drive cage; leave the cage out.
    Goal: the hot sensor below 80 °C, the 03:00 backup included.
 2. Alerts: SSD temperature on every node, and a phone alert for "cluster down" that does not need the cluster.
 3. A second copy of the photos at home, on a new external drive. `drill`'s 1 TB hard disk is not fit
