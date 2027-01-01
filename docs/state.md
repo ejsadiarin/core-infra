@@ -52,8 +52,10 @@ In this order, each with the owner's yes:
 1. A heatsink on `sirius`'s SSD (arrived 2027-01-01). It sits under the 2.5-inch drive cage; leave the cage out.
    Goal: the hot sensor below 80 °C, the 03:00 backup included.
    **Fitted 2027-01-01, goal just missed:** during the backups of 2027-01-02 (02:30 to 06:00) the hot sensor peaked at
-   83 °C and averaged 76 °C; the drive's overall temperature peaked at 65 °C. An external fan blows at the front: it stays on.
-   Next: a better position for the fan, then read the same hours again.
+   83 °C and averaged 76 °C; the drive's overall temperature peaked at 65 °C. No external fan is in place
+   (owner, 2027-01-02). The drive reports its own limits for the overall temperature as 110 °C (warning) and 80 °C
+   (critical): that order makes no sense, so go by the lower one.
+   Next: the owner adds a rechargeable fan once it is charged, then read the same hours again.
 2. Alerts: done 2027-01-01. SSD temperature on every node, and Telegram for "cluster down" (build guide, 17.3).
 3. A second copy of the photos at home, on a new external drive. `drill`'s 1 TB hard disk is not fit
    for it (2,776 reallocated sectors, 156 unrecoverable reads).
