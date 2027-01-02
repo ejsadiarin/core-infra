@@ -8,3 +8,4 @@ resources:
   - flux-ntfy.sops.yaml                      # the same
   - flux-alerts.yaml
   - ssd-alerts.yaml
+  - platform-scrapes.yaml                    # cert-manager, Longhorn, CloudNativePG

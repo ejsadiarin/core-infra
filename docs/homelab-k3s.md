@@ -4222,9 +4222,13 @@ sops -d --extract '["data"]["admin-password"]' infrastructure/monitoring/grafana
 
 Grafana has its own login, but it still stays off the public Gateway.
 
-Still to do: turn on `serviceMonitor.enabled` (CloudNativePG:
-`monitoring.enablePodMonitor` on each `Cluster`) in the Cilium,
-cert-manager, Longhorn and CloudNativePG values.
+cert-manager, Longhorn and CloudNativePG (its operator, every database and pooler) are
+scraped from [`platform-scrapes.yaml`](../infrastructure/monitoring/platform-scrapes.yaml),
+not through switches in their charts: nothing of theirs changes or restarts, and the drill
+stays without them. Longhorn's chart has its own network policy on its managers, so that
+file also opens their metrics port to vmagent.
+
+Still to do: Cilium, on its own, because changing its values restarts the network's agents.
 
 **Network policies block scrapes without an error.** A namespace with a
 default-deny policy (section 15.7) drops vmagent's requests, and its

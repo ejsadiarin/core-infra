@@ -80,5 +80,5 @@ In this order, each with the owner's yes:
 
 - **Not before 2027-01-08**, with the owner's yes: empty Compose on `homelab` (build guide, 16.5). Its photo library
   stays until step 3 above is done.
-- Metrics from Cilium, cert-manager, Longhorn and CloudNativePG (build guide, 17.2).
+- Metrics from Cilium (build guide, 17.2). Then alerts and dashboards for Longhorn, cert-manager and the databases.
 - Old restic snapshots: check what the bucket's Object Lock means for a prune (build guide, section 18, the known gaps).

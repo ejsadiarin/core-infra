@@ -14,6 +14,12 @@ spec:
             - {key: app, operator: In, values: [corefinance-api, coredraw-api, coreban-api, coreban-journal, coregateway-api, corefinance-worker]}
       toPorts:
         - ports: [{port: "5432", protocol: TCP}]
+    - fromEndpoints:                           # metrics
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: monitoring
+            app.kubernetes.io/name: vmagent
+      toPorts:
+        - ports: [{port: "9127", protocol: TCP}]
 ---
 apiVersion: cilium.io/v2
 kind: CiliumNetworkPolicy
@@ -42,6 +48,12 @@ spec:
         - ports:
             - {port: "5432", protocol: TCP}
             - {port: "8000", protocol: TCP}
+    - fromEndpoints:                           # metrics
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: monitoring
+            app.kubernetes.io/name: vmagent
+      toPorts:
+        - ports: [{port: "9187", protocol: TCP}]
     # The nodes: scripts/coredb-restore.sh runs on homelab, and a port-forward
     # (migrations) comes from the pod's own node.
     - fromEntities: [host, remote-node]

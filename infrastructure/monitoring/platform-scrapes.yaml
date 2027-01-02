@@ -1,0 +1,63 @@
+# Metrics of cert-manager, Longhorn and CloudNativePG. docs/homelab-k3s.md 17.2.
+# Here and not as switches in their own charts: nothing of theirs changes or
+# restarts, and a restore drill, which has no monitoring, never gets these.
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMPodScrape
+metadata:
+  name: cert-manager
+  namespace: monitoring
+spec:
+  namespaceSelector: {matchNames: [cert-manager]}
+  selector: {matchLabels: {app.kubernetes.io/instance: cert-manager}}   # controller, cainjector, webhook
+  podMetricsEndpoints: [{port: http-metrics}]
+---
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMPodScrape
+metadata:
+  name: longhorn
+  namespace: monitoring
+spec:
+  namespaceSelector: {matchNames: [longhorn-system]}
+  selector: {matchLabels: {app: longhorn-manager}}                      # one per node, each with its own volumes
+  podMetricsEndpoints: [{port: manager}]
+---
+# Longhorn's chart lets only Longhorn's own pods reach its managers. Policies
+# add up: this one opens the metrics port to vmagent and closes nothing.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: longhorn-manager-metrics
+  namespace: longhorn-system
+spec:
+  podSelector: {matchLabels: {app: longhorn-manager}}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: monitoring}}
+          podSelector: {matchLabels: {app.kubernetes.io/name: vmagent}}
+      ports: [{port: 9500, protocol: TCP}]
+---
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMPodScrape
+metadata:
+  name: cnpg-operator
+  namespace: monitoring
+spec:
+  namespaceSelector: {matchNames: [cnpg-system]}
+  selector: {matchLabels: {app.kubernetes.io/name: cloudnative-pg}}
+  podMetricsEndpoints: [{port: metrics}]
+---
+# Every database and pooler, in any namespace: a new one needs nothing here.
+# One in a namespace with network policies needs its own rule for vmagent
+# (coredb's: apps/coregateway/network-policies/coredb.yaml).
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMPodScrape
+metadata:
+  name: cnpg-databases
+  namespace: monitoring
+spec:
+  namespaceSelector: {any: true}
+  selector:
+    matchExpressions:
+      - {key: cnpg.io/podRole, operator: In, values: [instance, pooler]}
+  podMetricsEndpoints: [{port: metrics}]
