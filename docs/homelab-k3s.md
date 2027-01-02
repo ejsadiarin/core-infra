@@ -4242,7 +4242,7 @@ metrics port, for example CloudNativePG's 9187.
 
 | Where | Name | Who sends | What it means |
 |---|---|---|---|
-| ntfy | `alerts` | Alertmanager | A warning or a critical alert from the cluster, and later its "resolved". Level `info` stays in Grafana. `SSDHot` (above 80 °C for 10 minutes) and `SSDTooHot` (above 90 °C for 5 minutes, high priority) are ours: [`ssd-alerts.yaml`](../infrastructure/monitoring/ssd-alerts.yaml), for the NVMe drive of every node |
+| ntfy | `alerts` | Alertmanager | A warning or a critical alert from the cluster, and later its "resolved". Level `info` stays in Grafana. `SSDHot` (above 80 °C for 10 minutes) and `SSDTooHot` (above 90 °C for 5 minutes, high priority) are ours: [`ssd-alerts.yaml`](../infrastructure/monitoring/ssd-alerts.yaml), for the NVMe drive of every node. So are those for storage, certificates and databases: [`platform-alerts.yaml`](../infrastructure/monitoring/platform-alerts.yaml), below |
 | ntfy | `flux` | Flux | A push that did not apply, or a chart that failed. The last good version keeps running |
 | ntfy | `homelab-backups` | `backup-check`, and a backup job that failed on `sirius` | A backup is stale or failed ([`homelab-backup-restore.md`](./homelab-backup-restore.md) section 2.3) |
 | ntfy | `backups` | A backup job that failed on a machine without the check's token (`homelab`) | The same |
@@ -4252,6 +4252,21 @@ metrics port, for example CloudNativePG's 9187.
 These two exist because ntfy runs in the cluster: when the cluster is down, no ntfy
 message can say so, and that looks just like a quiet night. So these two checks must
 notify by email and Telegram (added 2027-01-01), never through our ntfy.
+
+**Ours for the platform**, on the metrics of `platform-scrapes.yaml` (17.2):
+
+| Alert | Level | When |
+|---|---|---|
+| `VolumeDegraded` | warning | A Longhorn volume has too few copies for 30 minutes |
+| `VolumeFaulted` | critical | A Longhorn volume has no working copy for 5 minutes |
+| `CertificateNotRenewed` | warning | A renewal is over a day late |
+| `CertificateExpiresSoon` | critical | Under 5 days left |
+| `DatabaseMissing` | critical | No pod of `coredb`, `gitea-db` or `immich-database` for 10 minutes. **A new database: add a line** |
+| `DatabaseCopyMissing` | warning | Nothing follows `coredb`'s primary for 15 minutes |
+| `DatabaseCopyBehind` | warning | The second copy is over 5 minutes behind, for 10 minutes |
+| `DatabaseLogsNotArchived` | warning | The primary's WAL has not reached B2 for 30 minutes |
+
+A target that can't be read is the chart's own `TargetDown`. While a node is down on purpose, expect some of these.
 
 **When an email comes:** `ssh sirius` first. If it doesn't answer: power, network,
 Tailscale. If it does, for `homelab-alerts`: `kubectl -n monitoring get pods`; for

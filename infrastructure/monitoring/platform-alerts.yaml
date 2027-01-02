@@ -1,0 +1,90 @@
+# Alerts on the metrics from platform-scrapes.yaml. docs/homelab-k3s.md 17.3.
+# The chart's own rules already cover a target that is down (TargetDown) and a
+# scrape that finds no pods (ScrapePoolHasNoTargets). Backups' age is checked by
+# backup-check, outside the cluster.
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMRule
+metadata:
+  name: platform
+  namespace: monitoring
+spec:
+  groups:
+    - name: longhorn
+      rules:
+        - alert: VolumeDegraded
+          expr: max by (volume, pvc, pvc_namespace) (longhorn_volume_robustness{state="degraded"}) == 1
+          for: 30m                                             # a rebuild after a restart takes a while
+          labels: {severity: warning}
+          annotations:
+            summary: "{{ $labels.pvc_namespace }}/{{ $labels.pvc }} has lost a copy"
+            description: "The volume works, but for 30 minutes it has had fewer copies than it should. Check that both nodes are up, then Longhorn's page."
+        - alert: VolumeFaulted
+          expr: max by (volume, pvc, pvc_namespace) (longhorn_volume_robustness{state="faulted"}) == 1
+          for: 5m
+          labels: {severity: critical}
+          annotations:
+            summary: "{{ $labels.pvc_namespace }}/{{ $labels.pvc }} has no working copy"
+            description: "Its app cannot use it. Delete nothing: look at the volume in Longhorn first."
+    # cert-manager's own "namespace" label (the certificate's) arrives as
+    # exported_namespace. A time of 0 means "not known yet".
+    - name: certificates
+      rules:
+        - alert: CertificateNotRenewed
+          expr: |
+            time() - max by (name, exported_namespace) (certmanager_certificate_renewal_timestamp_seconds > 0) > 86400
+          for: 1h
+          labels: {severity: warning}
+          annotations:
+            summary: "The certificate {{ $labels.exported_namespace }}/{{ $labels.name }} did not renew"
+            description: "Its renewal is over a day late. It still works until it expires. See: kubectl get certificates,orders,challenges -A"
+        - alert: CertificateExpiresSoon
+          expr: |
+            max by (name, exported_namespace) (certmanager_certificate_expiration_timestamp_seconds > 0) - time() < 5 * 86400
+          for: 1h
+          labels: {severity: critical}
+          annotations:
+            summary: "The certificate {{ $labels.exported_namespace }}/{{ $labels.name }} expires in {{ $value | humanizeDuration }}"
+            description: "It should have renewed by itself long ago. See: kubectl get certificates,orders,challenges -A"
+    - name: databases
+      rules:
+        - alert: DatabaseMissing                               # a new database: add a line
+          expr: |
+            absent(up{job="monitoring/cnpg-databases", namespace="coregateway", pod=~"coredb-[0-9]+"})
+            or absent(up{job="monitoring/cnpg-databases", namespace="gitea"})
+            or absent(up{job="monitoring/cnpg-databases", namespace="immich"})
+          for: 10m
+          labels: {severity: critical}
+          annotations:
+            summary: "No database pod in {{ $labels.namespace }}"
+            description: "For 10 minutes. See: kubectl get clusters.postgresql.cnpg.io,pods -n {{ $labels.namespace }}"
+        - alert: DatabaseCopyMissing                           # coredb is the only one with a second copy
+          expr: |
+            max by (namespace) (cnpg_pg_replication_streaming_replicas{namespace="coregateway"}) < 1
+          for: 15m
+          labels: {severity: warning}
+          annotations:
+            summary: "CORE's database has no second copy following it"
+            description: "CORE works, but if the main copy's node stops, there is nothing current to switch to."
+        - alert: DatabaseCopyBehind
+          expr: max by (namespace, pod) (cnpg_pg_replication_lag) > 300
+          for: 10m
+          labels: {severity: warning}
+          annotations:
+            summary: "{{ $labels.pod }} is {{ $value | humanizeDuration }} behind"
+            description: "The second copy of the database has been over 5 minutes behind for 10 minutes."
+        # The newest changes reach B2 as WAL files. Only the primary sends them.
+        # Either the last try failed, or files pile up without an error.
+        - alert: DatabaseLogsNotArchived
+          expr: |
+            (
+              max by (namespace, pod) (cnpg_pg_stat_archiver_last_failed_time)
+                > max by (namespace, pod) (cnpg_pg_stat_archiver_last_archived_time)
+              or
+              max by (namespace, pod) (cnpg_collector_pg_wal_archive_status{value="ready"}) > 10
+            )
+            and on (namespace, pod) max by (namespace, pod) (cnpg_pg_replication_in_recovery) == 0
+          for: 30m
+          labels: {severity: warning}
+          annotations:
+            summary: "{{ $labels.namespace }}/{{ $labels.pod }} is not sending its logs to B2"
+            description: "For 30 minutes. A restore would lose what was written since, and its disk slowly fills. Check B2 and the internet first."

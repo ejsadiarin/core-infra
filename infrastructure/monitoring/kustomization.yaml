@@ -9,3 +9,4 @@ resources:
   - flux-alerts.yaml
   - ssd-alerts.yaml
   - platform-scrapes.yaml                    # cert-manager, Longhorn, CloudNativePG
+  - platform-alerts.yaml                     # on the metrics of platform-scrapes.yaml
