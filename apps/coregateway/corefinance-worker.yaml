@@ -23,7 +23,7 @@ spec:
           restartPolicy: Never
           containers:
             - name: worker
-              image: ghcr.io/ejsadiarin/corefinance-cron-worker:sha-064d4e8
+              image: ghcr.io/ejsadiarin/corefinance-cron-worker:sha-590f26e
               args: ["--once"]
               envFrom:
                 - secretRef: {name: corefinance}
