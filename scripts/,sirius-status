@@ -1,0 +1,135 @@
+#!/usr/bin/env bash
+# sirius at a glance: heat, drive, load, disk, backups, alerts. It only reads.
+#
+#   ,sirius-status
+#
+# It needs SSH to sirius. With kubectl, jq and a kubeconfig of the cluster too
+# (KUBECONFIG, or ~/.kube/homelab.yaml), it adds the SSD's heat during the
+# newest backup night (02:30 to 06:00), the nodes, and the alerts that are firing.
+#
+# GOOD     nothing to do
+# WARN     keep an eye on it
+# PROBLEM  look now (the exit code is then 1)
+#
+# The SSD's limits are those of infrastructure/monitoring/ssd-alerts.yaml.
+set -uo pipefail
+case ${1:-} in "") ;; *) sed -n '2,/^set /p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 2 ;; esac
+
+here=$(cd "$(dirname "$(readlink -f "$0")")" && pwd)
+host=sirius
+export TZ=Asia/Manila                                  # every time it prints
+now=$(date +%s)
+warns=0 problems=0 skipped=""
+say() { printf '%-8s %-22s %s\n' "$1" "$2" "$3"; }
+good() { say GOOD "$@"; }
+warn() { say WARN "$@"; warns=$((warns + 1)); }
+bad() { say PROBLEM "$@"; problems=$((problems + 1)); }
+level() { # <name> <value> <warn above> <problem above> <text>
+  if ! [[ $2 =~ ^[0-9]+$ ]]; then warn "$1" "not readable"
+  elif [ "$2" -gt "$4" ]; then bad "$1" "$5"
+  elif [ "$2" -gt "$3" ]; then warn "$1" "$5"
+  else good "$1" "$5"; fi
+}
+
+# Runs on sirius and prints "key value" lines. From the backups' logs only the
+# time of the last success is taken, never a line: lines can name files.
+remote() {
+  cat <<'REMOTE'
+echo "boot $(date -d "$(uptime -s)" +%s)"
+echo "load $(cut -d' ' -f1-3 /proc/loadavg)"
+echo "cpus $(nproc)"
+awk '/^MemTotal/ {t=$2} /^MemAvailable/ {a=$2} END {printf "mem %d %.1f\n", 100-100*a/t, a/1048576}' /proc/meminfo
+echo "disk $(df --output=pcent,avail -BG / | tail -1 | tr -d '%G')"
+echo "drive $(cat /sys/class/nvme/nvme0/state 2>/dev/null || echo gone)"
+hottest() { # <name of the sensor chip>
+  local h i v m=0
+  for h in /sys/class/hwmon/hwmon*; do
+    [ "$(cat "$h/name" 2>/dev/null)" = "$1" ] || continue
+    for i in "$h"/temp*_input; do
+      v=$(cat "$i" 2>/dev/null) && [ "$v" -gt "$m" ] && m=$v
+    done
+  done
+  [ "$m" = 0 ] || echo $(((m + 500) / 1000))
+}
+echo "ssd $(hottest nvme)"
+echo "cpu $(hottest coretemp)"
+echo "failed $(systemctl --failed --no-legend --plain | awk '{print $1}' | tr '\n' ' ')"
+if [ -n "$(journalctl -k -b -n 1 -o cat --no-pager 2>/dev/null)" ]; then
+  echo "drive_errors $(journalctl -k -b --no-pager 2>/dev/null | grep -ciE 'nvme.*(timeout|controller is down|I/O error|abort|removing after)')"
+fi
+for j in $JOBS; do
+  echo "job $j $(journalctl -u "backup-$j" --since -7d -o short-unix --no-pager 2>/dev/null | awk '/BACKUP OK/ {t = int($1)} END {print t}')"
+done
+REMOTE
+}
+
+echo "== $host now"
+jobs=$(awk -v h=$host '!/^#/ && $2 == h && $1 != "check" {print $1}' "$here/backup-check/jobs" | tr '\n' ' ')
+run=(ssh -o ConnectTimeout=10 "$host" bash -s)
+[ "$(hostname -s)" != "$host" ] || run=(bash -s)
+if out=$({ echo "JOBS='$jobs'"; remote; } | "${run[@]}") && [ -n "$out" ]; then
+  get() { awk -v k="$1" '$1 == k {sub(/^[^ ]+ ?/, ""); print; exit}' <<<"$out"; }
+  boot=$(get boot)
+  good "running since" "$(date -d "@$boot" '+%F %H:%M') ($(((now - boot) / 86400)) days, $(((now - boot) % 86400 / 3600)) h)"
+  ssd=$(get ssd) cpu=$(get cpu)
+  level "SSD, hottest sensor" "$ssd" 80 90 "$ssd °C (goal: 80 or less)"
+  level "processor" "$cpu" 85 95 "$cpu °C"
+  if [ "$(get drive)" = live ]; then good "SSD state" live; else bad "SSD state" "$(get drive), not live"; fi
+  n=$(get drive_errors)
+  if [ "$n" = 0 ]; then good "SSD errors" "none since the start"
+  elif [ -z "$n" ]; then warn "SSD errors" "the kernel's log is not readable for this user"
+  else warn "SSD errors" "$n lines since the start: ssh $host journalctl -k -b | grep nvme"; fi
+  read -r l1 _ <<<"$(get load)"
+  level "load" "${l1%.*}" "$(get cpus)" $((3 * $(get cpus))) "$(get load) (1, 5, 15 minutes; $(get cpus) cores)"
+  read -r p free <<<"$(get mem)"; level "memory" "$p" 90 96 "$p % in use, $free GiB available"
+  read -r p free <<<"$(get disk)"; level "disk" "$p" 80 90 "$p % full, $free GiB free"
+  f=$(get failed)
+  if [ -z "${f// /}" ]; then good "services" "none failed"; else bad "services" "failed: $f"; fi
+  echo; echo "== nightly file backups"
+  for j in $jobs; do
+    t=$(awk -v j="$j" '$1 == "job" && $2 == j {print $3}' <<<"$out")
+    if [ -z "$t" ]; then bad "backup-$j" "no success in the last 7 days"
+    elif [ $((now - t)) -gt 93600 ]; then bad "backup-$j" "last success $(date -d "@$t" '+%F %H:%M'), over 26 hours ago"
+    else good "backup-$j" "$(date -d "@$t" '+%F %H:%M')"; fi
+  done
+  echo "         databases, volumes and the rest: scripts/,backup-now --check"
+else
+  bad "SSH" "no answer: is $host on, is Tailscale on here, and may this machine SSH to it?"
+fi
+
+echo; echo "== from the cluster"
+if [ -z "${KUBECONFIG:-}" ] && [ -r "$HOME/.kube/homelab.yaml" ]; then export KUBECONFIG=$HOME/.kube/homelab.yaml; fi
+k() { kubectl --request-timeout=15s "$@"; }
+vm=/api/v1/namespaces/monitoring/services/http:vmsingle-vmks-victoria-metrics-k8s-stack:8428/proxy/api/v1/query
+ask() { # <query> <time>
+  k get --raw "$vm?time=$2&query=$(jq -rn --arg q "$1" '$q | @uri')"
+}
+if ! command -v kubectl >/dev/null || ! command -v jq >/dev/null; then
+  skipped=" (the cluster part was skipped)"; echo "skipped: kubectl or jq is not installed here"
+elif ! k get --raw "$vm?query=1" >/dev/null 2>&1; then
+  skipped=" (the cluster part was skipped)"; echo "skipped: no access to the metrics from here (or the cluster does not answer)"
+else
+  nodes=$(k get nodes --no-headers | awk '$2 != "Ready" {print $1 " " $2}')
+  if [ -z "$nodes" ]; then good "nodes" "all Ready"; else bad "nodes" "${nodes//$'\n'/, }"; fi
+
+  from=$(date -d '02:30' +%s); [ "$now" -ge $((from + 600)) ] || from=$(date -d 'yesterday 02:30' +%s)
+  to=$((from + 12600)) part=""; [ "$to" -le "$now" ] || { to=$now; part=", so far"; }
+  night() { # <max|avg>: the hottest sensor of sirius's SSD
+    ask "max($1_over_time(node_hwmon_temp_celsius{chip=~\"nvme.*\"}[$((to - from))s]) * on (instance) group_left () max by (instance) (node_uname_info{nodename=\"$host\"}))" "$to" |
+      jq -r '.data.result[0].value[1] // empty' | awk '{printf "%.0f", $1}'
+  }
+  max=$(night max) avg=$(night avg)
+  level "SSD, backup night" "$max" 80 90 "peak $max °C, average $avg °C ($(date -d "@$from" '+%F %H:%M') to $(date -d "@$to" +%H:%M)$part)"
+
+  if a=$(ask 'ALERTS{alertstate="firing", severity!="info", alertname!~"Watchdog|InfoInhibitor"}' "$now" |
+    jq -r '.data.result[].metric | "\(.severity) \(.alertname)"' | sort | uniq -c | awk '{print $3 " (" $2 ", " $1 "x)"}'); then
+    if [ -z "$a" ]; then good "alerts" "none firing"
+    elif grep -q critical <<<"$a"; then bad "alerts" "${a//$'\n'/, }"
+    else warn "alerts" "${a//$'\n'/, }"; fi
+  else warn "alerts" "could not be read"; fi
+fi
+
+echo
+if [ "$problems" -gt 0 ]; then echo "PROBLEM: $problems to look at now, $warns to keep an eye on"; exit 1
+elif [ "$warns" -gt 0 ]; then echo "OK, with $warns to keep an eye on$skipped"
+else echo "ALL GOOD$skipped"; fi

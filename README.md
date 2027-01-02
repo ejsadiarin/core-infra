@@ -211,6 +211,15 @@ backup-credentials restic           # on a new machine: also "feed", and "check"
 
 Moving a job or adding a machine: [2.5](docs/homelab-backup-restore.md#25-files-every-night-photos-vault-feed-settings).
 
+### Is `sirius` all right?
+
+Heat, drive, load, disk, last night's file backups and alerts, with one verdict. It only reads. On
+any machine that can SSH to `sirius` (`orion`); without a kubeconfig it skips the cluster's part:
+
+```sh
+scripts/,sirius-status
+```
+
 ### Back up now
 
 Before anything risky, on any machine with a kubeconfig of the cluster and SSH to the
@@ -270,7 +279,7 @@ scripts/restore/homelab-verify --mode real                # and every photo: abo
 | `clusters/` | Flux entry points: `homelab`, and `drill` for the restore drill |
 | `infrastructure/` | The platform: Cilium, CoreDNS, cert-manager, Longhorn, CloudNativePG, the Gateways |
 | `apps/` | What runs on the cluster |
-| `scripts/` | `,core-status`, `,backup-now`, `,backup-install`, `backup-check`, `restore`, `check-docs` |
+| `scripts/` | `,core-status`, `,sirius-status`, `,backup-now`, `,backup-install`, `backup-check`, `restore`, `check-docs` |
 | Other folders | One per Compose service. Several no longer run |
 
 Secrets are `*.sops.yaml`
