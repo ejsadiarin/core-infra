@@ -55,6 +55,7 @@ In this order, each with the owner's yes:
    83 °C and averaged 76 °C; the drive's overall temperature peaked at 65 °C. No external fan is in place
    (owner, 2027-01-02). The drive reports its own limits for the overall temperature as 110 °C (warning) and 80 °C
    (critical): that order makes no sense, so go by the lower one.
+   2027-01-03, 02:30 to 05:11, all three backups done: peak 82 °C, average 76 °C, no fan, an air-conditioned room.
    Next: the owner adds a rechargeable fan once it is charged, then read the same hours again.
 2. Alerts: done 2027-01-01. SSD temperature on every node, and Telegram for "cluster down" (build guide, 17.3).
 3. **Put off, no date** (owner, 2027-01-02: not buying a drive now). A second copy of the photos at home, on a new external drive. `drill`'s 1 TB hard disk is not fit
