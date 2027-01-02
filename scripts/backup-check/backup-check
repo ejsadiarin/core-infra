@@ -140,6 +140,50 @@ else
   fi
 fi
 
+# --- Syncthing, on the machine that backs up the vault: backup-vault proves that
+# the files there are in restic, not that the other devices' edits reached them
+# (coregateway#306, F8). It reads totals only: never ask it for /rest/stats/folder
+# or /rest/folder/errors, which name files of the vault.
+ST_MAX_H=${ST_MAX_H:-48}
+check_syncthing() {
+  local u home unit conf="" c gui addr key tls scheme id f n seen conns path=$1
+  u=${SYNCTHING_USER:-}
+  [ -n "$u" ] || u=$(stat -c %U "${RESTIC_ENV:-}" 2>/dev/null) || { [ "$(id -u)" = 0 ] || u=$(id -un); }
+  [ -n "$u" ] || { fail "syncthing: not checked, set SYNCTHING_USER to the user it runs as"; return; }
+  home=$(getent passwd "$u" | cut -d: -f6); home=${SYNCTHING_HOME:-$home}; path=${path/#\~/$home}
+  unit=syncthing@$u
+  [ "$(systemctl is-active "$unit" 2>/dev/null)" = active ] || { fail "syncthing: $unit is not running, so edits from other devices don't arrive"; return; }
+  for c in "$home/.local/state/syncthing/config.xml" "$home/.config/syncthing/config.xml"; do [ ! -r "$c" ] || { conf=$c; break; }; done
+  [ -n "$conf" ] || { fail "syncthing: runs, but its config.xml can't be read, so nothing more was checked"; return; }
+  gui=$(sed -n '/<gui /,/<\/gui>/p' "$conf")
+  addr=$(sed -nE 's#.*<address>([^<]*)</address>.*#\1#p' <<<"$gui" | head -1); addr=${addr/#0.0.0.0:/127.0.0.1:}
+  key=$(sed -nE 's#.*<apikey>([^<]*)</apikey>.*#\1#p' <<<"$gui" | head -1)
+  scheme=http; [[ $gui != *'tls="true"'* ]] || scheme=https
+  # The key on standard input, so it is in no process list
+  st() { curl -fsS -k -m 30 --retry 3 --retry-delay "${RETRY_DELAY:-10}" --retry-all-errors -H @- "$scheme://$addr$1" <<<"X-API-Key: $key" 2>/dev/null; }
+  f=$(st /rest/config/folders | jq -c --arg p "$path" --arg h "$home" '[.[] | select((.path | sub("^~"; $h) | sub("/+$"; "")) == $p)][0] // empty' 2>/dev/null) && [ -n "$f" ] \
+    || { fail "syncthing: runs, but doesn't answer, or has no folder for the vault"; return; }
+  [ "$(jq -r .paused <<<"$f")" != true ] || { fail "syncthing: the vault's folder is paused"; return; }
+  id=$(jq -r '.id | @uri' <<<"$f")
+  n=$(st "/rest/db/status?folder=$id" | jq -r 'if .state then .state + " " + ((.pullErrors // 0) | tostring) else empty end' 2>/dev/null)
+  case $n in
+    '') fail "syncthing: can't read the state of the vault's folder"; return ;;
+    error*) fail "syncthing: the vault's folder stopped with an error: see it in Syncthing's own page" ;;
+    *' 0') ;;
+    *) fail "syncthing: ${n##* } files of the vault couldn't be synced" ;;
+  esac
+  # A device connected now counts as seen now: lastSeen can be when it connected
+  conns=$(st /rest/system/connections | jq --argjson f "$f" '[.connections | to_entries[] | select(.value.connected and (.key as $k | any($f.devices[]; .deviceID == $k)))] | length' 2>/dev/null)
+  if [ "${conns:-0}" -gt 0 ]; then note "syncthing: running, $conns devices connected"; return; fi
+  seen=$(st /rest/stats/device | jq -r --argjson f "$f" '[to_entries[] | select(.key as $k | any($f.devices[]; .deviceID == $k)) | .value.lastSeen] | .[]' 2>/dev/null)
+  mapfile -t ts <<<"$seen"
+  check_fresh "syncthing, last contact with another device" "$(newest "${ts[@]}")" "$ST_MAX_H"
+}
+me=${BACKUP_HOST:-$(hostname -s)}
+vault_on=$(awk '$1 == "vault" {print $2, $3}' "$JOBS" | head -1)
+if [ "${vault_on% *}" = "$me" ]; then check_syncthing "${vault_on#* }"
+else note "syncthing: not looked at, the vault is on ${vault_on% *}"; fi
+
 # ntfy <curl arguments>: as the token's user. It keeps trying for about two
 # minutes: after a reboot the check can run before the cluster's ntfy is up.
 # NTFY_RESOLVE (host:443:address) reaches ntfy at another address.

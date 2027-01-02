@@ -233,6 +233,7 @@ listens for its silence (the heartbeat, below).
 | Longhorn volumes | Any volume's newest backup is older than 26 hours (`kubectl -n longhorn-system get backups.longhorn.io`) |
 | Longhorn system | No `SystemBackup` in state `Ready` newer than 26 hours |
 | restic | For any line in `jobs`: the newest snapshot of that job **from that machine** is older than 26 hours. A copy made by hand somewhere else doesn't count |
+| Syncthing | On the machine that backs up the vault: `syncthing@<user>` isn't running, the vault's folder is missing, paused, in error or has files that didn't sync, or no other device was seen for 48 hours (`ST_MAX_H`). `backup-vault` can't tell: it proves only what reached the disk. `homelab`'s always-on copy counts as a device, so this doesn't notice a phone that alone stopped syncing. Counts only, never a file's name |
 | restic data | Sundays only: `restic check --read-data-subset=5%` fails |
 
 It lives in `core-infra/scripts/backup-check`, with the jobs of 2.5, and is
